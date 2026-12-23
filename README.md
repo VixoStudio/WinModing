@@ -35,7 +35,8 @@ WinModing is a Windows desktop launcher based on the Modrinth App UI (Theseus / 
 - **In-game screenshot key**: choose F1–F12 in Settings; the chosen key is written to the profile's `options.txt` (`key_key.screenshot`) on every launch
 - **Third-party mods are not Modrinth**: jars added with “From file” stay local — they are tagged “Локальный” / “Local”, are not linked to a Modrinth project page and are not looked up in the Modrinth catalog; their real icons are extracted from `fabric.mod.json`, `quilt.mod.json`, `mods.toml`, `mcmod.info` or `pack.png` inside the jar
 - **Page switcher at the top and bottom** of the profile content list
-- Playtime on the profile, in hours
+- Playtime on the profile, in hours, last launch and total time in Stats
+- **Modrinth page**: sign in with a Modrinth Personal Access Token (stored only on this PC), view your profile and projects, look up other Modrinth users and popular authors, export any build as `.mrpack` to share; Modrinth has no friends/DM API, so builds are shared as files
 - No telemetry, analytics, or ads
 
 ## Requirements

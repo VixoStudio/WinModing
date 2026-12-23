@@ -814,6 +814,11 @@ pub struct InstanceOverview {
     pub path: String,
     pub icon: Option<String>,
     pub running: bool,
+    pub total_playtime_ms: u64,
+    pub last_played: u64,
+    pub pinned: bool,
+    pub folder_id: Option<String>,
+    pub section_id: Option<String>,
 }
 
 type IconCache = Mutex<HashMap<PathBuf, (i64, u64, Option<String>)>>;
@@ -871,6 +876,35 @@ pub async fn wm_overview(
             .zip(running)
             .map(|(record, running)| {
                 let root = paths.instance_dir(&record.id);
+                let options = crate::content::read_options(&root);
+                let unsigned = |key: &str| -> u64 {
+                    options
+                        .get(key)
+                        .and_then(|value| {
+                            value
+                                .as_u64()
+                                .or_else(|| value.as_i64().map(|n| n.max(0) as u64))
+                        })
+                        .unwrap_or(0)
+                };
+                let play_seconds = unsigned("recentTimePlayed");
+                let last_played_seconds = unsigned("lastPlayed");
+                let pinned = options
+                    .get("pinned")
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false);
+                let folder_id = options
+                    .get("folderId")
+                    .and_then(|value| value.as_str())
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string);
+                let section_id = options
+                    .get("sectionId")
+                    .and_then(|value| value.as_str())
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string);
                 InstanceOverview {
                     path: plain_path(&root).display().to_string(),
                     icon: cached_icon(&root.join("icon.png")),
@@ -880,6 +914,11 @@ pub async fn wm_overview(
                     loader: record.loader.as_str().to_string(),
                     loader_version: record.loader_version,
                     running,
+                    total_playtime_ms: play_seconds.saturating_mul(1000),
+                    last_played: last_played_seconds.saturating_mul(1000),
+                    pinned,
+                    folder_id,
+                    section_id,
                 }
             })
             .collect())
@@ -1081,6 +1120,17 @@ fn cached_real_face(cache_dir: &Path, cache_key: &str) -> Option<String> {
     crate::content::file_data_url(&cache)
 }
 
+/// Real faces are refreshed from the account every few hours so a changed skin shows up.
+fn avatar_cache_fresh(cache_dir: &Path, cache_key: &str) -> bool {
+    let marker = cache_dir.join(format!("{cache_key}.real"));
+    std::fs::metadata(marker)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|time| time.elapsed().ok())
+        .map(|age| age < std::time::Duration::from_secs(6 * 3600))
+        .unwrap_or(false)
+}
+
 /// Only use a wardrobe skin that is clearly tied to this player (ms-<uuid> / name).
 fn face_from_local_wardrobe(root: &Path, name: &str, uuid: Option<&str>) -> Option<Vec<u8>> {
     let skins = crate::skins::list_textures(root, "skins").ok()?;
@@ -1207,15 +1257,12 @@ pub async fn player_face(
     let root = state.paths.root.clone();
     let cache_dir = root.join("avatars");
 
-    // 1) Real head already saved for THIS nick/uuid.
-    if let Some(url) = cached_real_face(&cache_dir, &cache_key) {
-        return Ok(url);
-    }
-
-    // 2) Wardrobe skin that belongs to this player only (never a random shared skin).
-    if let Some(face) = face_from_local_wardrobe(&root, &name, uuid.as_deref()) {
-        write_avatar_cache(&cache_dir, &cache_key, &face);
-        return Ok(face_data_url(&face));
+    // 1) Real head already saved for THIS nick/uuid — reused while fresh or as a fallback.
+    let cached = cached_real_face(&cache_dir, &cache_key);
+    if let Some(url) = cached.as_ref() {
+        if avatar_cache_fresh(&cache_dir, &cache_key) {
+            return Ok(url.clone());
+        }
     }
 
     let http = state.http.clone();
@@ -1223,49 +1270,58 @@ pub async fn player_face(
     let accounts = cache.list_accounts().await.unwrap_or_default();
     drop(state);
 
+    let ms_account = accounts
+        .iter()
+        .find(|account| {
+            account.kind == "microsoft"
+                && (account.username.eq_ignore_ascii_case(&name)
+                    || uuid
+                        .as_ref()
+                        .map(|id| normalize_uuid(&account.uuid).as_ref() == Some(id))
+                        .unwrap_or(false))
+        })
+        .cloned();
+
+    // 2) Wardrobe skin that belongs to this player only (never a random shared skin).
+    // Microsoft players skip this when a refresh is due, so a new in-game skin can be fetched.
+    if ms_account.is_none() {
+        if let Some(face) = face_from_local_wardrobe(&root, &name, uuid.as_deref()) {
+            write_avatar_cache(&cache_dir, &cache_key, &face);
+            return Ok(face_data_url(&face));
+        }
+    }
+
     // 3) Matching Microsoft account only → official skin URL → crop + remember.
     // Refresh an expired Minecraft JWT before asking Mojang for the profile/skin.
     let mut bytes = None;
-    for account in &accounts {
-        let same_name = account.username.eq_ignore_ascii_case(&name);
-        let same_uuid = uuid
-            .as_ref()
-            .map(|id| normalize_uuid(&account.uuid).as_ref() == Some(id))
-            .unwrap_or(false);
-        if account.kind != "microsoft" || !(same_name || same_uuid) {
-            continue;
-        }
-        if account.access_token.len() < 32 || account.access_token == "0" {
-            continue;
-        }
-        let fresh = match crate::auth::ensure_microsoft_fresh(&http, account.clone()).await {
-            Ok(value) => {
-                if value.access_token != account.access_token
-                    || value.refresh_token != account.refresh_token
-                    || value.expires_unix != account.expires_unix
-                {
-                    let _ = cache.upsert_account(value.clone()).await;
+    if let Some(account) = ms_account {
+        if account.access_token.len() >= 32 && account.access_token != "0" {
+            let fresh = match crate::auth::ensure_microsoft_fresh(&http, account.clone()).await {
+                Ok(value) => {
+                    if value.access_token != account.access_token
+                        || value.refresh_token != account.refresh_token
+                        || value.expires_unix != account.expires_unix
+                    {
+                        let _ = cache.upsert_account(value.clone()).await;
+                    }
+                    value
                 }
-                value
-            }
-            Err(_) => account.clone(),
-        };
-        let hint = normalize_uuid(&fresh.uuid);
-        bytes = face_from_microsoft_session(&http, &root, &fresh.access_token, hint.as_deref())
-            .await;
-        if bytes.is_none() {
-            if let Ok(fresh_http) = http.refresh_proxies() {
-                bytes = face_from_microsoft_session(
-                    &fresh_http,
-                    &root,
-                    &fresh.access_token,
-                    hint.as_deref(),
-                )
+                Err(_) => account.clone(),
+            };
+            let hint = normalize_uuid(&fresh.uuid);
+            bytes = face_from_microsoft_session(&http, &root, &fresh.access_token, hint.as_deref())
                 .await;
+            if bytes.is_none() {
+                if let Ok(fresh_http) = http.refresh_proxies() {
+                    bytes = face_from_microsoft_session(
+                        &fresh_http,
+                        &root,
+                        &fresh.access_token,
+                        hint.as_deref(),
+                    )
+                    .await;
+                }
             }
-        }
-        if bytes.is_some() {
-            break;
         }
     }
 
@@ -1283,6 +1339,9 @@ pub async fn player_face(
     if let Some(face) = bytes {
         write_avatar_cache(&cache_dir, &cache_key, &face);
         return Ok(face_data_url(&face));
+    }
+    if let Some(url) = cached {
+        return Ok(url);
     }
 
     // Last resort — unique local stub, never written as a "real" avatar.

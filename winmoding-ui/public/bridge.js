@@ -471,7 +471,7 @@ const API_MAP = {
       const v = await invoke('plugin:app|version');
       if (v) return String(v);
     } catch { /* fall through */ }
-    return '0.3.3';
+    return '0.3.4';
   };
   api.app.createShortcut = () => Promise.resolve({ ok: true });
   api.app.onLaunchRequest = () => () => {};
@@ -866,6 +866,15 @@ const API_MAP = {
 
   // ---------- WinModing native improvements ----------
   const findActive = (list) => list.find((a) => a.isMain) || list[0] || null;
+  const wmMeta = (r) => ({
+    lastPlayed: Number(r?.lastPlayed || 0),
+    totalPlaytimeMs: Number(r?.totalPlaytimeMs || 0),
+    playtime: Math.floor(Number(r?.totalPlaytimeMs || 0) / 1000),
+    pinned: !!r?.pinned,
+    isPinned: !!r?.pinned,
+    folderId: r?.folderId || null,
+    sectionId: r?.sectionId || null,
+  });
   api.auth.listAccounts = async () => {
     const accounts = await loadAccounts();
     return { accounts, activeAccountId: (accounts.find((a) => a.isMain) || accounts[0] || {}).id || null };
@@ -952,8 +961,8 @@ const API_MAP = {
     return {
       id: record.id, name: record.name, loader: String(record.loader || 'vanilla').toLowerCase(),
       mcVersion: record.gameVersion, loaderVersion: record.loaderVersion || null, javaMajor: null,
-      icon: row.icon || null, iconLayers: null, lastPlayed: 0, playtime: 0, createdAt: 0,
-      modCount: 0, sizeMb: 0, isPinned: false, folderId: null, sectionId: null,
+      icon: row.icon || null, iconLayers: null, ...wmMeta(row), createdAt: 0,
+      modCount: 0, sizeMb: 0,
     };
   };
 
@@ -967,8 +976,8 @@ const API_MAP = {
         instance: {
           id: rec.id, name: rec.name, loader: String(rec.loader || 'vanilla').toLowerCase(),
           mcVersion: rec.gameVersion, loaderVersion: rec.loaderVersion || null, javaMajor: null,
-          icon: row.icon || null, iconLayers: null, lastPlayed: 0, playtime: 0, createdAt: 0,
-          modCount: 0, sizeMb: 0, isPinned: false, folderId: null, sectionId: null,
+          icon: row.icon || null, iconLayers: null, ...wmMeta(row), createdAt: 0,
+          modCount: 0, sizeMb: 0,
         },
       };
     } catch (e) { return { ok: false, error: e?.message || String(e) }; }
@@ -982,7 +991,7 @@ const API_MAP = {
     return {
       id, name: row.name || '', loader: String(row.loader || 'vanilla').toLowerCase(), mcVersion: row.gameVersion || '',
       loaderVersion: row.loaderVersion || null, icon: row.icon || null, iconLayers: null,
-      javaMajor: null, lastPlayed: 0, playtime: 0, createdAt: 0, modCount: 0, sizeMb: 0, isPinned: false, folderId: null, sectionId: null,
+      javaMajor: null, ...wmMeta(row), createdAt: 0, modCount: 0, sizeMb: 0,
       maxMemoryMb: Number(mem.maximum || mem.max || 0) || undefined,
       minMemoryMb: Number(mem.minimum || mem.min || 0) || undefined,
       javaPath: opts?.javaPath || '',
@@ -1011,6 +1020,148 @@ const API_MAP = {
       await invoke('update_instance', { id: String(id), patch: { gameVersion: String(values?.mcVersion || ''), loader: String(values?.loader || 'vanilla'), loaderVersion: values?.loaderVersion || null } });
       return { ok: true, instance: await mappedInstance(String(id))() };
     } catch (e) { return { ok: false, error: e?.message || String(e) }; }
+  };
+  api.instances.setPinned = async (id, pinned) => {
+    try {
+      await invoke('wm_set_instance_meta', { id: String(id), key: 'pinned', value: !!pinned });
+      return { ok: true, instance: await mappedInstance(String(id))() };
+    } catch (e) { return { ok: false, error: e?.message || String(e) }; }
+  };
+  api.instances.setFolder = async (id, folderId) => {
+    try {
+      await invoke('wm_set_instance_meta', { id: String(id), key: 'folderId', value: folderId ? String(folderId) : null });
+      return { ok: true, instance: await mappedInstance(String(id))() };
+    } catch (e) { return { ok: false, error: e?.message || String(e) }; }
+  };
+  api.instances.setSection = async (id, sectionId) => {
+    try {
+      await invoke('wm_set_instance_meta', { id: String(id), key: 'sectionId', value: sectionId ? String(sectionId) : null });
+      return { ok: true, instance: await mappedInstance(String(id))() };
+    } catch (e) { return { ok: false, error: e?.message || String(e) }; }
+  };
+
+  // Custom library sections (named groups) also survive restarts.
+  const SECTIONS_KEY = 'winmoding.sections.v1';
+  const readSections = () => { try { const v = JSON.parse(localStorage.getItem(SECTIONS_KEY) || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } };
+  const writeSections = (list) => { try { localStorage.setItem(SECTIONS_KEY, JSON.stringify(list)); } catch {} };
+  api.sections.list = async () => readSections();
+  api.sections.create = async (name) => {
+    const list = readSections();
+    const section = { id: 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: String(name || 'Раздел') };
+    list.push(section); writeSections(list);
+    return { ok: true, section };
+  };
+  api.sections.rename = async (id, name) => {
+    const list = readSections();
+    const hit = list.find((s) => s.id === id);
+    if (!hit) return { ok: false, error: 'Раздел не найден' };
+    hit.name = String(name || hit.name); writeSections(list);
+    return { ok: true, section: hit };
+  };
+  api.sections.reorder = async (ids) => {
+    const byId = new Map(readSections().map((s) => [s.id, s]));
+    const ordered = (Array.isArray(ids) ? ids : []).map((id) => byId.get(id)).filter(Boolean);
+    for (const s of byId.values()) if (!ordered.includes(s)) ordered.push(s);
+    writeSections(ordered);
+    return { ok: true, sections: ordered };
+  };
+  api.sections.delete = async (id) => {
+    writeSections(readSections().filter((s) => s.id !== id));
+    const folders = readFolders();
+    let changed = false;
+    for (const f of folders) if (f.sectionId === id) { delete f.sectionId; changed = true; }
+    if (changed) writeFolders(folders);
+    const rows = (await invoke('wm_overview')) || [];
+    for (const row of rows.filter((r) => r.sectionId === id)) {
+      await invoke('wm_set_instance_meta', { id: String(row.id), key: 'sectionId', value: null }).catch(() => {});
+    }
+    return { ok: true };
+  };
+
+  // Folders live next to the launcher prefs (remembered between restarts).
+  const FOLDERS_KEY = 'winmoding.folders.v1';
+  const readFolders = () => { try { const v = JSON.parse(localStorage.getItem(FOLDERS_KEY) || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } };
+  const writeFolders = (list) => { try { localStorage.setItem(FOLDERS_KEY, JSON.stringify(list)); } catch {} };
+  const folderShape = (f) => ({
+    id: f.id, name: String(f.name || 'Папка'), icon: f.icon || null, iconLayers: f.iconLayers || null,
+    pinned: !!f.pinned, sectionId: f.sectionId || null,
+  });
+  const newFolderId = () => 'f' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  api.folders.list = async () => readFolders().map(folderShape);
+  api.folders.create = async (name, appearance) => {
+    const list = readFolders();
+    const folder = folderShape({
+      id: newFolderId(), name: String(name || 'Новая папка'),
+      icon: appearance?.iconToken || appearance?.icon || null, iconLayers: appearance?.iconLayers || null,
+    });
+    list.push(folder); writeFolders(list);
+    return { ok: true, folder, instances: [] };
+  };
+  api.folders.rename = async (id, name) => {
+    const list = readFolders();
+    const hit = list.find((f) => f.id === id);
+    if (!hit) return { ok: false, error: 'Папка не найдена' };
+    hit.name = String(name || hit.name); writeFolders(list);
+    return { ok: true, folder: folderShape(hit) };
+  };
+  api.folders.delete = async (id) => {
+    writeFolders(readFolders().filter((f) => f.id !== id));
+    const rows = (await invoke('wm_overview')) || [];
+    for (const row of rows.filter((r) => r.folderId === id)) {
+      await invoke('wm_set_instance_meta', { id: String(row.id), key: 'folderId', value: null }).catch(() => {});
+    }
+    return { ok: true };
+  };
+  api.folders.setPinned = async (id, pinned) => {
+    const list = readFolders();
+    const hit = list.find((f) => f.id === id);
+    if (!hit) return { ok: false, error: 'Папка не найдена' };
+    hit.pinned = !!pinned; writeFolders(list);
+    return { ok: true, folder: folderShape(hit) };
+  };
+  api.folders.setSection = async (id, sectionId) => {
+    const list = readFolders();
+    const hit = list.find((f) => f.id === id);
+    if (!hit) return { ok: false, error: 'Папка не найдена' };
+    if (sectionId) hit.sectionId = String(sectionId); else delete hit.sectionId;
+    writeFolders(list);
+    return { ok: true, folder: folderShape(hit) };
+  };
+  api.folders.setIcon = async (id) => {
+    try {
+      const picked = await invoke('pick_path', { directory: false, multiple: false, filters: ['png', 'jpg', 'jpeg', 'webp'] });
+      if (!picked) return { ok: false, canceled: true };
+      const path = Array.isArray(picked) ? picked[0] : picked;
+      const icon = await invoke('read_image_data_url', { path: String(path) });
+      const list = readFolders();
+      const hit = list.find((f) => f.id === id);
+      if (!hit) return { ok: false, error: 'Папка не найдена' };
+      hit.icon = icon; delete hit.iconLayers; writeFolders(list);
+      return { ok: true, folder: folderShape(hit) };
+    } catch (e) { return { ok: false, error: e?.message || String(e) }; }
+  };
+  api.folders.setIconPreset = async (id, layers) => {
+    try {
+      const list = readFolders();
+      const hit = list.find((f) => f.id === id);
+      if (!hit) return { ok: false, error: 'Папка не найдена' };
+      hit.iconLayers = layers && layers.backgroundId ? layers : null;
+      if (layers?.backgroundId) {
+        const gallery = (await invoke('list_icon_gallery').catch(() => [])) || [];
+        const found = gallery.find((g) => g.path === layers.backgroundId);
+        if (found?.dataUrl) hit.icon = found.dataUrl;
+      }
+      writeFolders(list);
+      return { ok: true, folder: folderShape(hit) };
+    } catch (e) { return { ok: false, error: e?.message || String(e) }; }
+  };
+  api.instances.mergeIntoFolder = async (idA, idB, name, appearance) => {
+    const created = await api.folders.create(name, appearance);
+    if (!created.ok) return created;
+    const a = await api.instances.setFolder(idA, created.folder.id);
+    const b = await api.instances.setFolder(idB, created.folder.id);
+    if (!a.ok || !b.ok) return { ok: false, error: a.error || b.error || 'Не удалось перенести сборки' };
+    return { ok: true, folder: created.folder, instances: [a.instance, b.instance] };
   };
   api.instances.pickPack = async () => {
     try {
@@ -1129,7 +1280,12 @@ const API_MAP = {
     const all = readStats();
     for (const bucket of Object.values(all)) bucket.sessions = (bucket.sessions || []).filter((s) => s.instanceId !== String(instanceId));
     writeStats(all);
-    return { ok: true };
+    try {
+      await invoke('wm_set_instance_meta', { id: String(instanceId), key: 'resetPlaytime', value: null });
+    } catch {}
+    let instance = null;
+    try { instance = await mappedInstance(String(instanceId))(); } catch {}
+    return { ok: true, instance };
   };
   api.stats.getGoogle = async () => getGoogleAcc();
   api.stats.googleLogin = async (email) => {
@@ -1290,7 +1446,7 @@ const API_MAP = {
   const mapInstanceRow = (r) => ({
     id: r.id, name: r.name, loader: String(r.loader || 'vanilla').toLowerCase(), mcVersion: r.gameVersion,
     loaderVersion: r.loaderVersion || null, javaMajor: null, icon: r.icon || null, iconLayers: null,
-    lastPlayed: 0, playtime: 0, createdAt: 0, modCount: 0, sizeMb: 0, isPinned: false, folderId: null, sectionId: null, running: !!r.running,
+    ...wmMeta(r), createdAt: 0, modCount: 0, sizeMb: 0, running: !!r.running,
   });
   const installModpackByCatalog = (source) => async (project, version) => {
     try {
@@ -1304,6 +1460,65 @@ const API_MAP = {
   };
   api.modrinth.installModpack = installModpackByCatalog('modrinth');
   api.curseforge.installModpack = installModpackByCatalog('curseforge');
+
+  // ---------- Modrinth account ecosystem: profile with token, other users, projects, sharing ----------
+  const MODRINTH_API = 'https://api.modrinth.com/v2';
+  const mrFetch = async (pathname, token) => {
+    try {
+      const headers = {};
+      if (token) headers.Authorization = String(token).trim();
+      const res = await fetch(MODRINTH_API + pathname, { headers, cache: 'no-store' });
+      const text = await res.text();
+      let data = null;
+      try { data = text ? JSON.parse(text) : null; } catch { data = null; }
+      if (!res.ok) return { ok: false, status: res.status, error: data?.description || data?.error || ('HTTP ' + res.status) };
+      return { ok: true, data };
+    } catch (e) { return { ok: false, error: e?.message || String(e) }; }
+  };
+  api.modrinth.account = async (token) => {
+    const r = await mrFetch('/user', token);
+    return r.ok ? { ok: true, user: r.data } : { ok: false, status: r.status, error: r.error };
+  };
+  api.modrinth.userByName = async (name) => {
+    const clean = String(name || '').trim().replace(/^@/, '');
+    if (!clean) return { ok: false, error: 'Введите ник Modrinth' };
+    const r = await mrFetch('/user/' + encodeURIComponent(clean));
+    return r.ok ? { ok: true, user: r.data } : { ok: false, status: r.status, error: r.status === 404 ? 'Пользователь Modrinth не найден' : r.error };
+  };
+  api.modrinth.userProjects = async (id) => {
+    const r = await mrFetch('/user/' + encodeURIComponent(String(id)) + '/projects');
+    return r.ok ? { ok: true, projects: Array.isArray(r.data) ? r.data : [] } : { ok: false, projects: [], error: r.error };
+  };
+  api.modrinth.popularAuthors = async () => {
+    const r = await mrFetch('/search?limit=24&index=downloads');
+    if (!r.ok) return { ok: false, authors: [], error: r.error };
+    const seen = new Set();
+    const authors = [];
+    for (const hit of r.data?.hits || []) {
+      const author = hit.author ? String(hit.author) : '';
+      if (author && !seen.has(author.toLowerCase())) { seen.add(author.toLowerCase()); authors.push(author); }
+    }
+    return { ok: true, authors };
+  };
+  api.instances.export = async (id) => {
+    try {
+      const picked = await invoke('pick_path', { directory: true, multiple: false });
+      if (!picked) return { ok: false, canceled: true };
+      const sep = String.fromCharCode(92);
+      let dir = String(Array.isArray(picked) ? picked[0] : picked);
+      while (dir.endsWith('/') || dir.endsWith(sep)) dir = dir.slice(0, -1);
+      const rows = (await invoke('wm_overview')) || [];
+      const row = rows.find((r) => r.id === String(id)) || {};
+      const safe = String(row.name || id).replace(/[<>:"/|?*]+/g, '_').trim() || 'modpack';
+      const outputPath = dir + sep + safe + '.mrpack';
+      const files = (await invoke('list_pack_export_candidates', { id: String(id) })) || [];
+      await invoke('export_modpack', {
+        id: String(id), outputPath, files, version: '1.0.0',
+        description: 'Exported from WinModing', name: String(row.name || safe),
+      });
+      return { ok: true, path: outputPath };
+    } catch (e) { return { ok: false, error: e?.message || String(e) }; }
+  };
 
   // ---------- Installed content: proper platform labels + icons from the catalog ----------
   const modIconCache = new Map();
@@ -1506,8 +1721,8 @@ const API_MAP = {
       theme: 'winmoding',
       accentColor: 'green',
       accentCustom: '#2fa86b',
-      uiMode: 'new',
-      interfaceStyle: 'classic',
+      uiMode: 'old',
+      interfaceStyle: 'liquid',
       animations: true,
       homeLayoutChosen: true,
       homeLayout: 'library',
@@ -1553,14 +1768,10 @@ const API_MAP = {
       javaMajor: null,
       icon: r.icon || null,
       iconLayers: null,
-      lastPlayed: 0,
-      playtime: 0,
+      ...wmMeta(r),
       createdAt: 0,
       modCount: 0,
       sizeMb: 0,
-      isPinned: false,
-      folderId: null,
-      sectionId: null,
       running: !!r.running,
     }));
   };

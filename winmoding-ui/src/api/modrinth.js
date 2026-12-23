@@ -107,5 +107,7 @@ export function formatDuration(ms) {
   const totalHours = Math.floor(totalMinutes / 60);
   if (totalHours < 24) return `${totalHours} ${pluralRu(totalHours, 'час', 'часа', 'часов')}`;
   const totalDays = Math.floor(totalHours / 24);
+  const restHours = totalHours % 24;
+  if (restHours > 0) return `${totalDays} д ${restHours} ч`;
   return `${totalDays} ${pluralRu(totalDays, 'день', 'дня', 'дней')}`;
 }

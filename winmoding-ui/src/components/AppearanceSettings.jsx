@@ -99,7 +99,7 @@ export default function AppearanceSettings({ settings, updateSetting, updateSett
 
   return (
     <>
-      {settings.uiMode === 'old' && (
+      {settings.uiMode !== 'new' && (
         <div className="ui-group">
           <div className="ui-group-title">Тема</div>
           <div className="theme-grid">
@@ -157,7 +157,7 @@ export default function AppearanceSettings({ settings, updateSetting, updateSett
         )}
       </div>
 
-      {settings.uiMode === 'old' && (
+      {settings.uiMode !== 'new' && (
         <div className="ui-group">
           <div className="ui-group-title">Стекло</div>
           <Slider label="Прозрачность панелей" value={settings.glassOpacity ?? 50} min={0} max={100} unit="%" disabled={theme.flat} onChange={(v) => updateSetting('glassOpacity', v)} />

@@ -1,5 +1,5 @@
 import {
-  HomeIcon, SearchIcon, LibraryIcon, SettingsIcon, ShirtIcon, CameraIcon, LayersIcon, BarChartIcon,
+  HomeIcon, SearchIcon, LibraryIcon, SettingsIcon, ShirtIcon, CameraIcon, LayersIcon, BarChartIcon, GlobeIcon,
 } from './Icons.jsx';
 import AccountFace from './AccountFace.jsx';
 import { useOrder } from '../utils/useOrder.js';
@@ -11,6 +11,7 @@ export default function Sidebar({
   const items = {
     home: { title: 'Главная', Icon: HomeIcon, visible: true },
     search: { title: 'Поиск', Icon: SearchIcon, visible: showSearch },
+    modrinth: { title: 'Modrinth', Icon: GlobeIcon, visible: true },
     library: { title: 'Библиотека', Icon: LibraryIcon, visible: true },
     skins: { title: 'Скины', Icon: ShirtIcon, visible: true },
     screenshots: { title: 'Скриншоты', Icon: CameraIcon, visible: true },
@@ -27,7 +28,7 @@ export default function Sidebar({
           onClick={onOpenAccounts}
           title={account ? `${account.name} — аккаунты` : 'Аккаунты'}
         >
-          <AccountFace account={account} size={52} />
+          <AccountFace account={account} size={48} />
         </button>
       </div>
 

@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  HomeIcon, SearchIcon, LibraryIcon, SettingsIcon, ShirtIcon, CameraIcon, BarChartIcon, LayersIcon, BoxIcon,
+  HomeIcon, SearchIcon, LibraryIcon, SettingsIcon, ShirtIcon, CameraIcon, BarChartIcon, LayersIcon, BoxIcon, GlobeIcon,
 } from './Icons.jsx';
 import searchMascot from '../assets/search-mascot.gif';
 
 const PAGE_ITEMS = [
   { page: 'home', label: 'Главная', Icon: HomeIcon },
   { page: 'search', label: 'Поиск', Icon: SearchIcon, flag: 'showSearchPage' },
+  { page: 'modrinth', label: 'Modrinth', Icon: GlobeIcon },
   { page: 'library', label: 'Библиотека', Icon: LibraryIcon },
   { page: 'skins', label: 'Скины', Icon: ShirtIcon },
   { page: 'screenshots', label: 'Скриншоты', Icon: CameraIcon },

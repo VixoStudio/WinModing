@@ -86,6 +86,7 @@ pub fn run() {
             commands::wm_copy_dir,
             commands::wm_instance_worlds,
             commands::wm_overview,
+            commands::wm_set_instance_meta,
             commands::wm_browse,
             commands::wm_read_file_chunk,
             commands::wm_import_world,

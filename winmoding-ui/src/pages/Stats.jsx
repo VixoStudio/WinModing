@@ -99,23 +99,26 @@ const reduceMotion = () => document.documentElement.dataset.reduceMotion === 'tr
 // Counts up to its value (and from the previous value when it changes), one
 // requestAnimationFrame loop per number — only a handful on the page.
 function Num({ value, format }) {
-  const [shown, setShown] = useState(0);
-  const shownRef = useRef(0);
+  const [shown, setShown] = useState(value);
+  const shownRef = useRef(value);
   useEffect(() => {
     if (reduceMotion()) { shownRef.current = value; setShown(value); return undefined; }
     const from = shownRef.current;
     const start = performance.now();
     const duration = 750;
     let raf;
+    // If the window is hidden/backgrounded requestAnimationFrame may not tick — never leave 0 on screen.
+    const settle = setTimeout(() => { shownRef.current = value; setShown(value); }, duration + 120);
     const tick = (now) => {
       const t = Math.min(1, (now - start) / duration);
       const eased = 1 - (1 - t) ** 3;
       shownRef.current = from + (value - from) * eased;
       setShown(shownRef.current);
       if (t < 1) raf = requestAnimationFrame(tick);
+      else clearTimeout(settle);
     };
     raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
+    return () => { cancelAnimationFrame(raf); clearTimeout(settle); };
   }, [value]);
   return <>{format(shown)}</>;
 }
@@ -346,12 +349,12 @@ export default function Stats({ instances, onInstanceChanged }) {
   const cards = [
     { label: instanceFilter === 'all' ? 'Всего в игре' : 'Всего в этой сборке', value: model.allTimeMs, format: formatTiny },
     {
-      label: periodDef.days ? `За ${periodDef.label}` : 'За всё время',
+      label: periodDef.days ? `За ${periodDef.label}` : 'В истории сессий',
       value: model.periodMs,
       format: formatTiny,
       note: delta !== null ? (
         <span className={`stat-delta ${delta >= 0 ? 'up' : 'down'}`}>{delta >= 0 ? '▲' : '▼'} {Math.abs(delta)}% к {periodDef.prev}</span>
-      ) : (!periodDef.days && model.allTimeMs > model.periodMs + 60000 ? 'Подробная история ведётся с первого записанного запуска' : null),
+      ) : (!periodDef.days && model.allTimeMs > model.periodMs + 60000 ? 'Полное время — в «Всего в игре», здесь только сессии с датами' : null),
     },
     { label: 'Сессий', value: model.periodCount, format: (v) => `${Math.round(v)}` },
     {

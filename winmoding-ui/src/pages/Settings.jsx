@@ -205,24 +205,24 @@ export default function Settings({ account, onAccountChange, onSettingsChange, o
               <div className="settings-group">
                 <div className="settings-group-title">Стиль интерфейса</div>
                 <div className="ui-mode-picker">
-                  <button type="button" className={`ui-mode-card ${(settings.uiMode || 'new') !== 'old' ? 'active' : ''}`} onClick={() => updateSetting('uiMode', 'new')}>
+                  <button type="button" className={`ui-mode-card ${settings.uiMode === 'new' ? 'active' : ''}`} onClick={() => updateSetting('uiMode', 'new')}>
                     <div className="ui-mode-preview new"><span /><span /><span /></div>
                     <div className="ui-mode-name">Графит</div>
                     <div className="ui-mode-desc">Тёмные матовые панели и один акцентный цвет.</div>
                   </button>
-                  <button type="button" className={`ui-mode-card ${settings.uiMode === 'old' ? 'active' : ''}`} onClick={() => updateSetting('uiMode', 'old')}>
+                  <button type="button" className={`ui-mode-card ${settings.uiMode !== 'new' ? 'active' : ''}`} onClick={() => updateSetting('uiMode', 'old')}>
                     <div className="ui-mode-preview old"><span /><span /><span /></div>
                     <div className="ui-mode-name">Изумруд</div>
                     <div className="ui-mode-desc">Зелёные полупрозрачные панели с градиентами и бликами.</div>
                   </button>
                 </div>
               </div>
-              {settings.uiMode === 'old' && (
+              {settings.uiMode !== 'new' && (
                 <div className="settings-group">
                   <div className="settings-group-title">Стиль панелей</div>
                   <div className="style-picker">
                     {STYLE_OPTIONS.map((opt) => (
-                      <button key={opt.id} type="button" className={`style-card ${(settings.interfaceStyle || 'classic') === opt.id ? 'active' : ''}`} onClick={() => updateSetting('interfaceStyle', opt.id)}>
+                      <button key={opt.id} type="button" className={`style-card ${(settings.interfaceStyle || 'liquid') === opt.id ? 'active' : ''}`} onClick={() => updateSetting('interfaceStyle', opt.id)}>
                         <div className={`style-card-preview ${opt.id}`}><span className="style-card-preview-bar" /><span className="style-card-preview-chip" /></div>
                         <div className="style-card-name">{opt.name}</div>
                         <div className="style-card-desc">{opt.desc}</div>

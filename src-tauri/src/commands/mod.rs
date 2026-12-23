@@ -1327,6 +1327,70 @@ pub fn instance_options(
 }
 
 #[tauri::command]
+pub fn wm_set_instance_meta(
+    state: State<'_, AppState>,
+    id: String,
+    key: String,
+    value: serde_json::Value,
+) -> Result<(), LauncherError> {
+    if !instance_id_is_safe(&id) {
+        return Err(LauncherError::Instance {
+            id,
+            reason: "unsafe instance id".into(),
+        });
+    }
+    let root = state.paths.instance_dir(&id);
+    let mut extra = crate::content::read_options(&root);
+    let map = extra
+        .as_object_mut()
+        .ok_or_else(|| LauncherError::Message("invalid instance options".into()))?;
+    match key.as_str() {
+        "pinned" => {
+            map.insert(
+                "pinned".into(),
+                serde_json::json!(value.as_bool().unwrap_or(false)),
+            );
+        }
+        "folderId" => match value
+            .as_str()
+            .map(str::trim)
+            .filter(|folder| !folder.is_empty())
+        {
+            Some(folder) => {
+                map.insert("folderId".into(), serde_json::json!(folder));
+            }
+            None => {
+                map.remove("folderId");
+            }
+        },
+        "resetPlaytime" => {
+            // write_options keeps old counters when a key is missing, so zero them explicitly.
+            map.insert("recentTimePlayed".into(), serde_json::json!(0));
+            map.insert("submittedTimePlayed".into(), serde_json::json!(0));
+            map.insert("lastPlayed".into(), serde_json::json!(0));
+        }
+        "sectionId" => match value
+            .as_str()
+            .map(str::trim)
+            .filter(|section| !section.is_empty())
+        {
+            Some(section) => {
+                map.insert("sectionId".into(), serde_json::json!(section));
+            }
+            None => {
+                map.remove("sectionId");
+            }
+        },
+        _ => {
+            return Err(LauncherError::Message(
+                "unsupported instance field".into(),
+            ));
+        }
+    }
+    crate::content::write_options(&root, &extra)
+}
+
+#[tauri::command]
 pub fn save_instance_options(
     state: State<'_, AppState>,
     id: String,

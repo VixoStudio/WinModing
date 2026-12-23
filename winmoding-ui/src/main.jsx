@@ -36,11 +36,11 @@ function setUiMode(mode) {
 window.__wmSetUiMode = setUiMode;
 
 (function applyInitialUiMode() {
-  let mode = 'new';
+  let mode = 'old';
   try {
     const prefs = JSON.parse(localStorage.getItem('winmoding.uiPrefs') || '{}');
-    if (prefs && prefs.uiMode === 'old') mode = 'old';
-  } catch { /* default new */ }
+    if (prefs && prefs.uiMode === 'new') mode = 'new';
+  } catch { /* default glass style */ }
   setUiMode(mode);
 })();
 

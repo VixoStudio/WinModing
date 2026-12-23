@@ -21,7 +21,7 @@ export const THEMES = [
 ];
 
 export const DEFAULT_APPEARANCE = {
-  theme: 'winmoding', accentColor: 'green', accentCustom: '#2fa86b', uiMode: 'new', glassOpacity: 50, glassBlur: 50, bgFile: null, bgDim: 50, bgBlur: 0, uiScale: 100, density: 'normal',
+  theme: 'winmoding', accentColor: 'green', accentCustom: '#2fa86b', uiMode: 'old', interfaceStyle: 'liquid', glassOpacity: 50, glassBlur: 50, bgFile: null, bgDim: 50, bgBlur: 0, uiScale: 100, density: 'normal',
 };
 
 const hexToRgb = (hex) => {
@@ -126,7 +126,7 @@ export function applyAppearance(settings, bgUrl) {
   root.dataset.flat = theme.flat ? 'true' : 'false';
   root.dataset.bg = bgUrl ? 'image' : 'none';
   root.dataset.density = ['compact', 'roomy'].includes(settings?.density) ? settings.density : 'normal';
-  const uiMode = settings?.uiMode === 'old' ? 'old' : 'new';
+  const uiMode = settings?.uiMode === 'new' ? 'new' : 'old';
   root.dataset.uiMode = uiMode;
   if (typeof window !== 'undefined' && typeof window.__wmSetUiMode === 'function') window.__wmSetUiMode(uiMode);
 }

@@ -45,6 +45,7 @@ const Skins = lazyPage(() => import('./pages/Skins.jsx'));
 const Screenshots = lazyPage(() => import('./pages/Screenshots.jsx'));
 const Schematics = lazyPage(() => import('./pages/Schematics.jsx'));
 const Stats = lazyPage(() => import('./pages/Stats.jsx'));
+const Modrinth = lazyPage(() => import('./pages/Modrinth.jsx'));
 const ProjectPage = lazyPage(() => import('./components/ProjectPage.jsx'));
 
 // An install call that throws (instead of answering { ok: false }) would leave its card
@@ -58,7 +59,7 @@ async function runInstallCall(fn) {
 }
 
 const PAGE_TITLES = {
-  home: 'Главная', search: 'Поиск', library: 'Библиотека', settings: 'Настройки', skins: 'Скины', screenshots: 'Скриншоты', project: 'Проект', schematics: 'Схематики', stats: 'Статистика',
+  home: 'Главная', search: 'Поиск', modrinth: 'Modrinth', library: 'Библиотека', settings: 'Настройки', skins: 'Скины', screenshots: 'Скриншоты', project: 'Проект', schematics: 'Схематики', stats: 'Статистика',
 };
 
 export default function App() {
@@ -287,7 +288,7 @@ export default function App() {
 
   // Visual style: "classic" (the default look) or "liquid" (iOS-style glass).
   useEffect(() => {
-    document.documentElement.dataset.style = settings?.interfaceStyle === 'liquid' ? 'liquid' : 'classic';
+    document.documentElement.dataset.style = settings?.interfaceStyle === 'classic' ? 'classic' : 'liquid';
   }, [settings?.interfaceStyle]);
 
   function saveScroll() {
@@ -615,6 +616,7 @@ export default function App() {
         {current.page === 'screenshots' && <Screenshots />}
         {current.page === 'schematics' && settings?.showBuilderTools && <Schematics instances={instances} />}
         {current.page === 'stats' && showStatsTab && <Stats instances={instances} onInstanceChanged={handleInstanceRenamed} />}
+        {current.page === 'modrinth' && <Modrinth instances={instances} />}
         </Suspense>
       </ErrorBoundary>
       </div>
