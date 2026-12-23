@@ -466,7 +466,13 @@ const API_MAP = {
 
   api.platform = 'win32';
   api.arch = 'x64';
-  api.app.getVersion = () => Promise.resolve('0.3.2');
+  api.app.getVersion = async () => {
+    try {
+      const v = await invoke('plugin:app|version');
+      if (v) return String(v);
+    } catch { /* fall through */ }
+    return '0.3.3';
+  };
   api.app.createShortcut = () => Promise.resolve({ ok: true });
   api.app.onLaunchRequest = () => () => {};
   api.app.takePendingLaunch = () => Promise.resolve(null);
