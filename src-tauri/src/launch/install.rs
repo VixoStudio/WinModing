@@ -7,14 +7,12 @@ use crate::domain::ContentHash;
 use crate::error::LauncherError;
 use crate::hashutil::verify_files_parallel;
 use crate::launch::args::{
-    is_native_coordinate, maven_relative_path, parse_version_document, rules_allow, AssetIndexFile,
-    HostEnv, LibraryArtifact, VersionDocument,
+    is_native_coordinate, maven_relative_path, native_matches_arch, parse_version_document,
+    rules_allow, AssetIndexFile, HostEnv, LibraryArtifact, VersionDocument,
 };
 use crate::net::{DownloadJob, HttpPool};
 use crate::paths::AppPaths;
-use crate::protocol::{asset_object_url, MINECRAFT_LIBRARIES, VERSION_MANIFEST_V2};
-
-const DOWNLOAD_CONCURRENCY: usize = 24;
+use crate::protocol::{asset_object_url, MINECRAFT_LIBRARIES};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -83,7 +81,20 @@ pub async fn install_vanilla(
         .ok_or_else(|| LauncherError::CorruptVersion {
             reason: format!("version {version_id} is not in the manifest"),
         })?;
-    let json_text = http.get_text(&entry.url, &[]).await?;
+    let json_text = match http.get_text(&entry.url, &[]).await {
+        Ok(text) => text,
+        Err(primary_err) => {
+            // RF-friendly fallback: BMCLAPI serves the same version document by version id.
+            let fallback = format!(
+                "https://bmclapi2.bangbang93.com/version/{}/json",
+                urlencoding::encode(version_id)
+            );
+            match http.get_text(&fallback, &[]).await {
+                Ok(text) => text,
+                Err(_) => return Err(primary_err),
+            }
+        }
+    };
     let document = parse_version_document(&json_text)?;
     let version_dir = paths.versions.join(version_id);
     tokio::fs::create_dir_all(&version_dir)
@@ -127,8 +138,33 @@ pub async fn install_vanilla(
         dest: index_path.clone(),
         hash: Some(index_hash),
     });
+    if let Some(file) = document
+        .logging
+        .as_ref()
+        .and_then(|logging| logging.client.as_ref())
+        .and_then(|client| client.file.as_ref())
+    {
+        let safe_id = safe_log_config_name(&file.id);
+        if !file.id.trim().is_empty() && !file.url.trim().is_empty() {
+            let dest = paths.assets.join("log_configs").join(&safe_id);
+            let hash = file
+                .sha1
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(ContentHash::sha1);
+            jobs.push(DownloadJob {
+                url: file.url.clone(),
+                dest,
+                hash,
+            });
+        }
+    }
 
-    download_with_progress(http, jobs, "libraries", &mut progress).await?;
+    let parallel = crate::settings::load(paths)
+        .max_concurrent_downloads
+        .clamp(1, 64) as usize;
+    download_with_progress(http, jobs, "libraries", &mut progress, parallel).await?;
 
     let index_text = tokio::fs::read_to_string(&index_path)
         .await
@@ -157,7 +193,7 @@ pub async fn install_vanilla(
         });
     }
     let asset_count = asset_jobs.len() as u32;
-    download_with_progress(http, asset_jobs, "assets", &mut progress).await?;
+    download_with_progress(http, asset_jobs, "assets", &mut progress, parallel).await?;
 
     let java_major = document
         .java_version
@@ -183,6 +219,10 @@ pub fn collect_library_jobs(
         if !rules_allow(&library.rules, host) {
             continue;
         }
+        // Native-only jars (x64 / arm64 / x86) share `os.name = windows` rules.
+        if is_native_coordinate(&library.name) && !native_matches_arch(&library.name, host.arch) {
+            continue;
+        }
         if let Some(artifact) = &library.downloads.artifact {
             if let Some(job) = library_job(paths, &library.name, artifact)? {
                 if !missing_only || !job.dest.exists() {
@@ -195,8 +235,10 @@ pub fn collect_library_jobs(
             }
         }
         if let Some(classifiers) = &library.downloads.classifiers {
-            let key = format!("natives-{}", host.os_name);
-            if let Some(value) = classifiers.get(&key) {
+            for key in native_classifier_keys(library, host) {
+                let Some(value) = classifiers.get(&key) else {
+                    continue;
+                };
                 if let Ok(artifact) = serde_json::from_value::<LibraryArtifact>(value.clone()) {
                     let coordinate = format!("{}:{key}", library.name);
                     if let Some(job) = library_job(paths, &coordinate, &artifact)? {
@@ -205,6 +247,7 @@ pub fn collect_library_jobs(
                         }
                     }
                 }
+                break;
             }
         }
     }
@@ -221,7 +264,10 @@ pub async fn ensure_libraries(
     if jobs.is_empty() {
         return Ok(());
     }
-    download_with_progress(http, jobs, "libraries", &mut |_| {}).await
+    let parallel = crate::settings::load(paths)
+        .max_concurrent_downloads
+        .clamp(1, 64) as usize;
+    download_with_progress(http, jobs, "libraries", &mut |_| {}, parallel).await
 }
 
 fn library_job(
@@ -292,10 +338,11 @@ async fn download_with_progress(
     jobs: Vec<DownloadJob>,
     stage_name: &str,
     progress: &mut impl FnMut(InstallProgress),
+    concurrency: usize,
 ) -> Result<(), LauncherError> {
     let total = jobs.len() as u32;
     progress(stage(stage_name, 0, total, ""));
-    let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(DOWNLOAD_CONCURRENCY));
+    let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(concurrency.max(1)));
     let mut tasks = Vec::with_capacity(jobs.len());
     for job in jobs {
         let permit = semaphore.clone();
@@ -346,6 +393,40 @@ async fn download_with_progress(
     Ok(())
 }
 
+/// Keep only a plain file name for the vanilla log4j2 config (`client-1.21.2.xml`).
+pub fn safe_log_config_name(id: &str) -> String {
+    let cleaned: String = id
+        .trim()
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+        .collect();
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        "client-log4j2.xml".into()
+    } else {
+        cleaned
+    }
+}
+
+/// Classifier keys for a library's natives jar. Old manifests map the OS name to
+/// a classifier (e.g. `windows -> natives-windows-64`) via `library.natives`.
+fn native_classifier_keys(library: &crate::launch::args::LibrarySpec, host: &HostEnv) -> Vec<String> {
+    let mut keys = Vec::new();
+    if let Some(map) = &library.natives {
+        if let Some(value) = map.get(host.os_name).and_then(|value| value.as_str()) {
+            let arch_bits = if host.arch == "x86" { "32" } else { "64" };
+            let resolved = value.replace("${arch}", arch_bits);
+            if !resolved.is_empty() {
+                keys.push(resolved);
+            }
+        }
+    }
+    let legacy = format!("natives-{}", host.os_name);
+    if !keys.contains(&legacy) {
+        keys.push(legacy);
+    }
+    keys
+}
+
 fn stage(name: &str, completed: u32, total: u32, file: &str) -> InstallProgress {
     InstallProgress {
         stage: name.to_string(),
@@ -375,6 +456,9 @@ pub fn collect_existing_library_paths(
         if !rules_allow(&library.rules, host) {
             continue;
         }
+        if is_native_coordinate(&library.name) && !native_matches_arch(&library.name, host.arch) {
+            continue;
+        }
         let native = is_native_coordinate(&library.name);
         if let Some(artifact) = &library.downloads.artifact {
             let relative = match &artifact.path {
@@ -402,8 +486,10 @@ pub fn collect_existing_library_paths(
             }
         }
         if let Some(classifiers) = &library.downloads.classifiers {
-            let key = format!("natives-{}", host.os_name);
-            if let Some(value) = classifiers.get(&key) {
+            for key in native_classifier_keys(library, host) {
+                let Some(value) = classifiers.get(&key) else {
+                    continue;
+                };
                 if let Ok(artifact) = serde_json::from_value::<LibraryArtifact>(value.clone()) {
                     let coordinate = format!("{}:{key}", library.name);
                     let relative = match &artifact.path {
@@ -421,6 +507,7 @@ pub fn collect_existing_library_paths(
                         missing.push(relative);
                     }
                 }
+                break;
             }
         }
     }

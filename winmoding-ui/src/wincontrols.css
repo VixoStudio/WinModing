@@ -1,0 +1,29 @@
+/* WinModing: window buttons are always the same in both interface modes.
+   Transparent ghost buttons; the close button grows a red circle behind the original WinModing X on hover. */
+.titlebar .window-controls { display: flex; align-items: center; gap: 2px; margin-left: 4px; }
+.titlebar .window-controls button {
+  position: relative; width: 40px !important; height: 36px !important; padding: 0 !important; margin: 0;
+  border: none !important; border-radius: 8px !important; background: transparent !important;
+  color: var(--text-dim, #a7b1aa) !important; display: inline-flex; align-items: center; justify-content: center;
+  box-shadow: none !important; transform: none !important; overflow: visible;
+  transition: color .16s cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+.titlebar .window-controls button svg { width: 16px !important; height: 16px !important; position: relative; z-index: 1; }
+.titlebar .window-controls button::before {
+  content: '' !important; position: absolute; left: 50%; top: 50%; width: 32px; height: 32px; border-radius: 50%;
+  transform: translate(-50%, -50%) scale(0.72); opacity: 0;
+  transition: transform .22s cubic-bezier(0.22, 1, 0.36, 1), opacity .18s cubic-bezier(0.22, 1, 0.36, 1), background-color .18s ease;
+  background: rgba(var(--ink-rgb, 236, 239, 237), 0.14);
+}
+.titlebar .window-controls button:hover { color: var(--text, #ecefed) !important; background: transparent !important; }
+.titlebar .window-controls button:hover::before { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+.titlebar .window-controls button:active::before { transform: translate(-50%, -50%) scale(0.94); }
+.titlebar .window-controls button.close-btn { width: 48px !important; height: 38px !important; }
+.titlebar .window-controls button.close-btn svg { width: 22px !important; height: 22px !important; transition: transform .26s cubic-bezier(0.22, 1, 0.36, 1); }
+.titlebar .window-controls button.close-btn::before { background: #e5484d; }
+.titlebar .window-controls button.close-btn:hover { background: transparent !important; color: #fff !important; box-shadow: none !important; transform: none !important; }
+.titlebar .window-controls button.close-btn:hover::before { opacity: 1; transform: translate(-50%, -50%) scale(1.18); background: #e5484d; }
+.titlebar .window-controls button.close-btn:hover svg { transform: rotate(90deg) scale(1.06); }
+.titlebar .window-controls button.close-btn:active::before { transform: translate(-50%, -50%) scale(1.06); }
+html[data-style="liquid"] .titlebar .window-controls button:hover { background: transparent !important; }
+html[data-style="liquid"] .titlebar .window-controls button.close-btn:hover { background: transparent !important; color: #fff !important; }

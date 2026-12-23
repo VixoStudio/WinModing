@@ -99,7 +99,7 @@
         </div>
         <div class="name-cell table-cell table-text">
           <div class="version-link">
-            {{ version.name.charAt(0).toUpperCase() + version.name.slice(1) }}
+            {{ (version.name || version.version_number || '').toString().replace(/^./, (c) => c.toUpperCase()) }}
             <div class="version-badge">
               <div class="channel-indicator">
                 <Badge
@@ -187,8 +187,11 @@ const props = defineProps({
 })
 
 const filterVersions = ref([])
-const filterLoader = ref(props.instance ? [props.instance?.loader] : [])
-const filterGameVersions = ref(props.instance ? [props.instance?.game_version] : [])
+// Vanilla profiles have no mod loader, so don't pre-filter by "vanilla".
+const initialLoader =
+  props.instance?.loader && props.instance.loader !== 'vanilla' ? [props.instance.loader] : []
+const filterLoader = ref(initialLoader)
+const filterGameVersions = ref(props.instance?.game_version ? [props.instance.game_version] : [])
 
 const currentPage = ref(1)
 

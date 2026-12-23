@@ -8,13 +8,22 @@ use zip::ZipArchive;
 use crate::error::{io_at, LauncherError};
 
 /// Fresh directory per launch so a DLL still mapped by a previous process
-/// cannot block the next extraction.
-pub fn fresh_natives_dir(instance_root: &Path) -> PathBuf {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis())
-        .unwrap_or(0);
-    instance_root.join("natives").join(stamp.to_string())
+/// cannot block the next extraction, and several clients of the same profile
+/// never share a natives folder.
+pub fn fresh_natives_dir(instance_root: &Path, launch_id: &str) -> PathBuf {
+    let safe: String = launch_id
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '-' || *ch == '_')
+        .collect();
+    let leaf = if safe.is_empty() {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_millis().to_string())
+            .unwrap_or_else(|_| "natives".into())
+    } else {
+        safe
+    };
+    instance_root.join("natives").join(leaf)
 }
 
 pub fn extract_natives(jar: &Path, dest: &Path) -> Result<usize, LauncherError> {

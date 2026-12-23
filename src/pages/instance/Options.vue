@@ -308,7 +308,7 @@ const breadcrumbs = useBreadcrumbs()
 const router = useRouter()
 const loadError = ref('')
 const saveNote = ref('')
-const loaderChoices = ['vanilla', 'fabric', 'forge', 'quilt', 'neoforge']
+const loaderChoices = ['vanilla', 'fabric', 'quilt']
 
 const title = ref(props.instance?.name || 'Instance')
 const icon = ref(props.instance?.icon_path || '')

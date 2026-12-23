@@ -20,7 +20,14 @@ async fn microsoft_token(state: &AppState, account_id: &str) -> Result<String, L
             "Microsoft session missing — sign in again".into(),
         ));
     }
-    Ok(account.access_token)
+    let fresh = crate::auth::ensure_microsoft_fresh(&state.http, account.clone()).await?;
+    if fresh.access_token != account.access_token
+        || fresh.refresh_token != account.refresh_token
+        || fresh.expires_unix != account.expires_unix
+    {
+        let _ = state.cache.upsert_account(fresh.clone()).await;
+    }
+    Ok(fresh.access_token)
 }
 
 #[tauri::command]
@@ -63,6 +70,33 @@ pub async fn fetch_skin_url(
     let http = state.http.clone();
     drop(state);
     skins::fetch_texture_url(&http, &url).await
+}
+
+#[tauri::command]
+pub async fn fetch_player_skin(
+    state: State<'_, AppState>,
+    nickname: String,
+) -> Result<serde_json::Value, LauncherError> {
+    let http = state.http.clone();
+    drop(state);
+    skins::fetch_player_skin(&http, &nickname).await
+}
+
+#[tauri::command]
+pub fn save_skin_png(
+    state: State<'_, AppState>,
+    name: String,
+    data: String,
+) -> Result<serde_json::Value, LauncherError> {
+    let path = skins::save_skin_to_downloads(&state.paths.root, &name, &data)?;
+    let folder = path
+        .parent()
+        .map(|parent| parent.display().to_string())
+        .unwrap_or_default();
+    Ok(serde_json::json!({
+        "path": path.display().to_string(),
+        "folder": folder,
+    }))
 }
 
 #[tauri::command]

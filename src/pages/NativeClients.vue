@@ -2,11 +2,9 @@
 import { onMounted, ref } from 'vue'
 import { Button } from '@modrinth/ui'
 import { invoke } from '@tauri-apps/api/core'
-import { useI18n } from '@/helpers/i18n.js'
+import { t as i18n } from '@/helpers/i18n.js'
 import { handleError } from '@/store/notifications.js'
 import { getNativeClientRelease, installNativeClient } from '@/helpers/nativeClients.js'
-
-const { t: i18n } = useI18n()
 const client = ref(null)
 const busy = ref(false)
 const progress = ref('')

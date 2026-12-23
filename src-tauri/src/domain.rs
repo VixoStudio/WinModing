@@ -64,6 +64,23 @@ pub struct CatalogQuery {
     /// Modrinth/CurseForge sort: relevance, downloads, follows, newest, updated.
     #[serde(default)]
     pub index: Option<String>,
+    /// Multi-version filter (OR). Takes precedence over `game_version`.
+    #[serde(default)]
+    pub game_versions: Vec<String>,
+    /// Multiple loaders (OR) from Browse's loader facets.
+    #[serde(default)]
+    pub loaders: Vec<String>,
+    /// Category names (AND), each becomes a `categories:<name>` facet.
+    #[serde(default)]
+    pub categories: Vec<String>,
+    /// `client` / `server` environment filters.
+    #[serde(default)]
+    pub environments: Vec<String>,
+    #[serde(default)]
+    pub open_source: bool,
+    /// Installed/other project ids to hide from Browse results.
+    #[serde(default)]
+    pub exclude_ids: Vec<String>,
 }
 
 impl Default for CatalogQuery {
@@ -79,6 +96,12 @@ impl Default for CatalogQuery {
             source: None,
             duplicate_pref: None,
             index: None,
+            game_versions: Vec::new(),
+            loaders: Vec::new(),
+            categories: Vec::new(),
+            environments: Vec::new(),
+            open_source: false,
+            exclude_ids: Vec::new(),
         }
     }
 }
@@ -92,7 +115,7 @@ pub struct CatalogPage {
     pub total_hits: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LoaderKind {
     Vanilla,
@@ -198,6 +221,8 @@ pub struct StoredAccount {
     pub access_token: String,
     pub refresh_token: Option<String>,
     pub expires_unix: Option<i64>,
+    /// Xbox user id (XUID) from XSTS, used for official-launcher style args.
+    pub xuid: Option<String>,
 }
 
 impl StoredAccount {
@@ -243,6 +268,7 @@ mod account_view_tests {
             access_token: "a".repeat(64),
             refresh_token: Some("r".into()),
             expires_unix: Some(i64::MAX),
+            xuid: None,
         }
         .view();
         assert!(ok.session_ok);
@@ -256,6 +282,7 @@ mod account_view_tests {
             access_token: "0".into(),
             refresh_token: None,
             expires_unix: None,
+            xuid: None,
         }
         .view();
         assert!(!bad.session_ok);
@@ -271,6 +298,7 @@ mod account_view_tests {
             access_token: "0".into(),
             refresh_token: None,
             expires_unix: None,
+            xuid: None,
         }
         .view();
         assert!(!view.session_ok);

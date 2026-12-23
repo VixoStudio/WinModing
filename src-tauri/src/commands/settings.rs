@@ -41,7 +41,32 @@ pub fn set_launcher_settings(
     state: State<'_, AppState>,
     settings: crate::settings::LauncherSettings,
 ) -> Result<(), LauncherError> {
-    crate::settings::save(&state.paths, &settings)
+    let previous = crate::settings::load(&state.paths);
+    crate::settings::save(&state.paths, &settings)?;
+    let proxy_changed = previous.network_proxy.as_deref().map(str::trim)
+        != settings.network_proxy.as_deref().map(str::trim);
+    let dir_changed = previous.custom_dir != settings.custom_dir;
+    let discord_id_changed = previous.discord_client_id != settings.discord_client_id;
+    let discord_disabled = previous.discord_rpc && !settings.discord_rpc;
+    let discord_enabled_now = !previous.discord_rpc && settings.discord_rpc;
+    let any_running = state.games.any_running();
+    if proxy_changed || dir_changed {
+        if let Err(err) = state.http.refresh_proxies() {
+            log::warn!("failed to rebuild HTTP pool after settings change: {err}");
+        }
+    }
+    if discord_disabled {
+        crate::discord::set_idle();
+    } else if discord_enabled_now {
+        if any_running {
+            crate::discord::reload();
+        } else {
+            crate::discord::set_launcher();
+        }
+    } else if discord_id_changed {
+        crate::discord::reload();
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -76,6 +101,28 @@ pub fn is_dev() -> bool {
 #[tauri::command]
 pub fn should_disable_mouseover() -> bool {
     false
+}
+
+#[tauri::command]
+pub async fn wm_cloud_get(
+    state: State<'_, AppState>,
+    url: String,
+) -> Result<String, LauncherError> {
+    let http = state.http.clone();
+    drop(state);
+    http.cloud_get_text(&url).await
+}
+
+#[tauri::command]
+pub async fn wm_cloud_put(
+    state: State<'_, AppState>,
+    url: String,
+    body: String,
+) -> Result<bool, LauncherError> {
+    let http = state.http.clone();
+    drop(state);
+    http.cloud_put_text(&url, &body).await?;
+    Ok(true)
 }
 
 #[tauri::command]

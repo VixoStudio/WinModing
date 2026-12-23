@@ -1,9 +1,81 @@
-use tauri::State;
+use tauri::{AppHandle, State};
 
-use crate::domain::{CatalogPage, CatalogQuery};
+use crate::domain::{CatalogPage, CatalogQuery, InstanceRecord};
 use crate::error::LauncherError;
 use crate::providers;
 use crate::state::AppState;
+
+#[tauri::command]
+pub async fn install_modpack(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    version_id: Option<String>,
+    source: Option<String>,
+) -> Result<InstanceRecord, LauncherError> {
+    crate::content::install_modpack_catalog(
+        app,
+        &state,
+        &project_id,
+        version_id.as_deref(),
+        source.as_deref().unwrap_or(""),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn install_modpack_file(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<InstanceRecord, LauncherError> {
+    crate::content::install_modpack_file(app, &state, &path).await
+}
+
+#[tauri::command]
+pub fn list_pack_export_candidates(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<String>, LauncherError> {
+    crate::content::list_pack_export_candidates(&state.paths, &id)
+}
+
+#[tauri::command]
+pub async fn export_modpack(
+    state: State<'_, AppState>,
+    id: String,
+    output_path: String,
+    files: Vec<String>,
+    version: Option<String>,
+    description: Option<String>,
+    name: Option<String>,
+) -> Result<String, LauncherError> {
+    let record = state
+        .cache
+        .get_instance(&id)
+        .await?
+        .ok_or_else(|| LauncherError::Instance {
+            id: id.clone(),
+            reason: "not found".into(),
+        })?;
+    let paths = state.paths.clone();
+    let version = version.unwrap_or_else(|| "1.0.0".into());
+    let description = description.unwrap_or_default();
+    let name = name.filter(|value| !value.trim().is_empty()).unwrap_or_else(|| record.name.clone());
+    tokio::task::spawn_blocking(move || {
+        crate::content::export_profile_mrpack(
+            &paths,
+            &record,
+            &output_path,
+            &files,
+            &version,
+            &description,
+            &name,
+        )
+    })
+    .await
+    .map_err(|err| LauncherError::Message(err.to_string()))?
+}
 
 #[tauri::command]
 pub async fn search_catalog(
@@ -74,6 +146,15 @@ pub async fn save_catalog_download(
         &key,
     )
     .await
+}
+
+#[tauri::command]
+pub async fn purge_cache(state: State<'_, AppState>) -> Result<(), LauncherError> {
+    let cache = state.cache.clone();
+    let media = state.paths.root.join("media-cache");
+    drop(state);
+    let _ = tokio::fs::remove_dir_all(&media).await;
+    cache.clear_api_cache().await
 }
 
 #[tauri::command]

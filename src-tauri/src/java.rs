@@ -1,8 +1,39 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// The list is scanned at startup, again when settings open and before every
+/// launch; a short cache turns those repeats into a clone. Installing a runtime
+/// clears it explicitly.
+const RUNTIME_CACHE_TTL: Duration = Duration::from_secs(30);
+
+type RuntimeCache = Mutex<Option<(Instant, Arc<Vec<JavaRuntime>>)>>;
+
+fn runtime_cache() -> &'static RuntimeCache {
+    static CACHE: OnceLock<RuntimeCache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+/// Forget the scanned runtimes (after a runtime was installed or replaced).
+pub fn invalidate_runtime_cache() {
+    if let Ok(mut cache) = runtime_cache().lock() {
+        *cache = None;
+    }
+}
+
+fn cached_runtimes() -> Option<Arc<Vec<JavaRuntime>>> {
+    let cache = runtime_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    cache
+        .as_ref()
+        .filter(|(at, _)| at.elapsed() < RUNTIME_CACHE_TTL)
+        .map(|(_, runtimes)| runtimes.clone())
+}
 
 fn hide_window(command: &mut Command) {
     #[cfg(windows)]
@@ -31,9 +62,19 @@ use crate::paths::AppPaths;
 use crate::protocol::adoptium_jre_url;
 
 pub async fn detect_java_runtimes() -> Result<Vec<JavaRuntime>, LauncherError> {
-    tokio::task::spawn_blocking(scan_java_candidates)
+    if let Some(runtimes) = cached_runtimes() {
+        return Ok((*runtimes).clone());
+    }
+    let found = tokio::task::spawn_blocking(scan_java_candidates)
         .await
-        .map_err(|err| LauncherError::Message(err.to_string()))?
+        .map_err(|err| LauncherError::Message(err.to_string()))??;
+    // An empty scan is not remembered: the next call sees a freshly installed JDK.
+    if !found.is_empty() {
+        if let Ok(mut cache) = runtime_cache().lock() {
+            *cache = Some((Instant::now(), Arc::new(found.clone())));
+        }
+    }
+    Ok(found)
 }
 
 fn scan_java_candidates() -> Result<Vec<JavaRuntime>, LauncherError> {
@@ -140,7 +181,9 @@ pub async fn install_adoptium(
     .await
     .map_err(|err| LauncherError::Message(err.to_string()))??;
     let binary = find_java(&home).ok_or(LauncherError::JavaMissing { major })?;
-    probe_java(&binary, "adoptium").ok_or(LauncherError::JavaMissing { major })
+    let runtime = probe_java(&binary, "adoptium").ok_or(LauncherError::JavaMissing { major })?;
+    invalidate_runtime_cache();
+    Ok(runtime)
 }
 
 fn extract_zip_blocking(archive: &Path, dest: &Path) -> Result<(), LauncherError> {
@@ -233,18 +276,23 @@ fn push_candidate(
 }
 
 fn probe_java(path: &Path, source: &str) -> Option<JavaRuntime> {
-    let mut command = Command::new(path);
-    hide_window(&mut command);
-    command.stdin(Stdio::null());
-    command.stdout(Stdio::piped());
-    command.stderr(Stdio::piped());
-    let output = command.arg("-version").output().ok()?;
-    let text = if output.stderr.is_empty() {
-        String::from_utf8_lossy(&output.stdout).to_string()
-    } else {
-        String::from_utf8_lossy(&output.stderr).to_string()
-    };
-    let line = text.lines().next()?.trim().to_string();
+    // Every modern JDK ships a `release` file with `JAVA_VERSION="21.0.3"`:
+    // reading it is instant, while `java -version` is a JVM start per candidate.
+    // The real output is used when the file is missing or unreadable.
+    let line = version_from_release(path).or_else(|| {
+        let mut command = Command::new(path);
+        hide_window(&mut command);
+        command.stdin(Stdio::null());
+        command.stdout(Stdio::piped());
+        command.stderr(Stdio::piped());
+        let output = command.arg("-version").output().ok()?;
+        let text = if output.stderr.is_empty() {
+            String::from_utf8_lossy(&output.stdout).to_string()
+        } else {
+            String::from_utf8_lossy(&output.stderr).to_string()
+        };
+        text.lines().next().map(|line| line.trim().to_string())
+    })?;
     let major = parse_major(&line)?;
     Some(JavaRuntime {
         path: path.display().to_string(),
@@ -252,6 +300,18 @@ fn probe_java(path: &Path, source: &str) -> Option<JavaRuntime> {
         version_line: line,
         source: source.to_string(),
     })
+}
+
+/// Version line in the `java -version` shape, taken from the JDK `release` file.
+fn version_from_release(binary: &Path) -> Option<String> {
+    let release = binary.parent()?.parent()?.join("release");
+    let text = std::fs::read_to_string(release).ok()?;
+    let line = text.lines().find(|line| line.starts_with("JAVA_VERSION="))?;
+    let quoted = line.split_once('=')?.1.trim();
+    if quoted.len() < 3 || !quoted.starts_with('"') || !quoted.ends_with('"') {
+        return None;
+    }
+    Some(format!("openjdk version {quoted}"))
 }
 
 pub fn parse_major(version_line: &str) -> Option<u32> {

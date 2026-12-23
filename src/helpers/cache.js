@@ -48,28 +48,79 @@ export async function get_version_many(ids = []) {
   );
 }
 
-export async function get_user() {
-  return null;
+const MODRINTH_V2 = "https://api.modrinth.com/v2";
+const userCache = new Map();
+const teamCache = new Map();
+const orgCache = new Map();
+
+async function fetchCatalogJson(url, timeoutMs = 4000) {
+  const request = invoke("catalog_get_json", { url });
+  return Promise.race([
+    request,
+    new Promise((_, reject) =>
+      setTimeout(() => reject(new Error("modrinth metadata timeout")), timeoutMs),
+    ),
+  ]);
 }
 
-export async function get_user_many() {
-  return [];
+export async function get_user(id) {
+  const value = String(id ?? "").trim();
+  if (!value || value === "null") return null;
+  if (userCache.has(value)) return userCache.get(value);
+  const job = fetchCatalogJson(`${MODRINTH_V2}/user/${encodeURIComponent(value)}`)
+    .then((row) => {
+      userCache.set(value, row);
+      return row;
+    })
+    .catch(() => null);
+  userCache.set(value, job);
+  const result = await job;
+  if (!result) userCache.delete(value);
+  return result;
 }
 
-export async function get_team() {
-  return [];
+export async function get_user_many(ids = []) {
+  const clean = [...new Set((ids ?? []).filter(Boolean).map(String))];
+  if (!clean.length) return [];
+  const rows = await Promise.all(clean.map((id) => get_user(id)));
+  return rows.filter(Boolean);
 }
 
-export async function get_team_many() {
-  return [];
+export async function get_team(id) {
+  const value = String(id ?? "").trim();
+  if (!value || value === "null") return [];
+  if (teamCache.has(value)) return teamCache.get(value);
+  const job = fetchCatalogJson(`${MODRINTH_V2}/team/${encodeURIComponent(value)}/members`)
+    .then((rows) => (Array.isArray(rows) ? rows : []))
+    .catch(() => []);
+  teamCache.set(value, job);
+  return job;
 }
 
-export async function get_organization() {
-  return null;
+export async function get_team_many(ids = []) {
+  const clean = [...new Set((ids ?? []).filter(Boolean).map(String))];
+  if (!clean.length) return [];
+  return Promise.all(clean.map((id) => get_team(id)));
 }
 
-export async function get_organization_many() {
-  return [];
+export async function get_organization(id) {
+  const value = String(id ?? "").trim();
+  if (!value || value === "null") return null;
+  if (orgCache.has(value)) return orgCache.get(value);
+  const job = fetchCatalogJson(`${MODRINTH_V2}/organization/${encodeURIComponent(value)}`)
+    .then((row) => row || null)
+    .catch(() => null);
+  orgCache.set(value, job);
+  const result = await job;
+  if (!result) orgCache.delete(value);
+  return result;
+}
+
+export async function get_organization_many(ids = []) {
+  const clean = [...new Set((ids ?? []).filter(Boolean).map(String))];
+  if (!clean.length) return [];
+  const rows = await Promise.all(clean.map((id) => get_organization(id)));
+  return rows.filter(Boolean);
 }
 
 /** AstralRinth UI expects `{ result: { hits, total_hits, limit, offset } }`. */
@@ -103,6 +154,7 @@ export function sourceLabel(source) {
   const value = String(source ?? "").toLowerCase();
   if (value.includes("curse")) return "CurseForge";
   if (value.includes("github")) return "GitHub";
+  if (value.includes("local")) return "Local";
   return "Modrinth";
 }
 
@@ -149,6 +201,12 @@ export async function get_catalog_results({
   offset = 0,
   gameVersion = null,
   loader = null,
+  gameVersions = null,
+  loaders = null,
+  categories = null,
+  environments = null,
+  openSource = false,
+  excludeIds = null,
   showBoth = false,
   source = null,
   duplicatePref = null,
@@ -163,6 +221,12 @@ export async function get_catalog_results({
       offset,
       gameVersion,
       loader,
+      gameVersions: Array.isArray(gameVersions) ? gameVersions : [],
+      loaders: Array.isArray(loaders) ? loaders : [],
+      categories: Array.isArray(categories) ? categories : [],
+      environments: Array.isArray(environments) ? environments : [],
+      openSource: !!openSource,
+      excludeIds: Array.isArray(excludeIds) ? excludeIds : [],
       showBoth: catalogSource === "both",
       source: catalogSource,
       duplicatePref: duplicatePref || "both",
@@ -171,4 +235,6 @@ export async function get_catalog_results({
   });
 }
 
-export async function purge_cache_types() {}
+export async function purge_cache_types() {
+  await invoke("purge_cache");
+}

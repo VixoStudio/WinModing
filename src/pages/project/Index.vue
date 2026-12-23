@@ -1,6 +1,6 @@
 <template>
   <div class="root-container">
-    <div v-if="data" class="project-sidebar" @scroll="$refs.promo.scroll()">
+    <div v-if="data" class="project-sidebar">
       <Card v-if="instance" class="small-instance">
         <router-link class="instance" :to="`/instance/${encodeURIComponent(instance.path)}`">
           <Avatar
@@ -178,7 +178,7 @@
     <div v-if="data" class="content-container">
       <Card class="tabs">
         <NavRow
-          v-if="data.gallery.length > 0"
+          v-if="data.gallery?.length > 0"
           :links="[
             {
               label: 'Description',
@@ -271,7 +271,7 @@ import { projectUrl } from '@/helpers/links.js'
 import { instanceIconSrc } from '@/helpers/instanceIcon.js'
 import ContextMenu from '@/components/ui/ContextMenu.vue'
 import { install as installVersion } from '@/store/install.js'
-import { get_project, get_team, get_version_many } from '@/helpers/cache.js'
+import { catalogIdKey, get_project, get_team, get_version_many } from '@/helpers/cache.js'
 import { invoke } from '@tauri-apps/api/core'
 
 dayjs.extend(relativeTime)
@@ -294,8 +294,17 @@ const installedVersion = ref(null)
 async function fetchProjectData() {
   const sourceHint = String(route.query.source || '')
   let project = await get_project(route.params.id, 'must_revalidate').catch(() => null)
-  if (!project || sourceHint.toLowerCase().includes('curse')) {
+  if (!project) {
     project = await invoke('get_catalog_project', { id: String(route.params.id) }).catch(handleError)
+  }
+  if (project) {
+    project = {
+      ...project,
+      gallery: Array.isArray(project.gallery) ? project.gallery : [],
+      categories: Array.isArray(project.categories) ? project.categories : [],
+      versions: Array.isArray(project.versions) ? project.versions : [],
+      donation_urls: Array.isArray(project.donation_urls) ? project.donation_urls : [],
+    }
   }
   data.value = project
   versions.value = []
@@ -313,35 +322,44 @@ async function fetchProjectData() {
     return
   }
 
-  const source = project.source || sourceHint || 'modrinth'
-  const gameVersion = instance.value?.game_version || ''
-  const loader = instance.value?.loader || 'fabric'
-
-  if (String(source).toLowerCase().includes('curse') || /^\d+$/.test(String(route.params.id))) {
-    versions.value = await invoke('list_project_versions', {
-      id: String(route.params.id),
-      source: 'curseforge',
-      gameVersion,
-      loader,
-    }).catch(handleError)
-  } else {
-    versions.value = await get_version_many(project.versions || [], 'must_revalidate').catch(handleError)
+  const source = String(project.source || sourceHint || 'modrinth').toLowerCase()
+  const rawVersions =
+    source.includes('curse') || /^\d+$/.test(String(route.params.id))
+      ? await invoke('list_project_versions', {
+          id: String(route.params.id),
+          source: 'curseforge',
+          gameVersion: '',
+          loader: '',
+        }).catch(handleError)
+      : await get_version_many(project.versions || [], 'must_revalidate').catch(handleError)
+  if (!source.includes('curse') && !/^\d+$/.test(String(route.params.id))) {
     members.value = project.team ? await get_team(project.team).catch(handleError) : []
   }
   categories.value = await get_categories().catch(handleError)
 
-  versions.value = (versions.value || []).sort(
-    (a, b) => dayjs(b.date_published || 0) - dayjs(a.date_published || 0),
-  )
+  versions.value = (rawVersions || [])
+    .map((row) => ({
+      ...row,
+      version_type: row.version_type || 'release',
+      loaders: Array.isArray(row.loaders) ? row.loaders : [],
+      game_versions: Array.isArray(row.game_versions) ? row.game_versions : [],
+      dependencies: Array.isArray(row.dependencies) ? row.dependencies : [],
+      files: Array.isArray(row.files) ? row.files : [],
+    }))
+    .sort((a, b) => dayjs(b.date_published || 0) - dayjs(a.date_published || 0))
 
   if (instanceProjects.value) {
-    const installedFile = Object.values(instanceProjects.value).find(
-      (x) =>
-        x.metadata &&
-        (x.metadata.project_id === data.value.id ||
-          x.metadata.project_id === data.value.slug ||
-          String(x.metadata.project_id) === String(route.params.id)),
-    )
+    const routeKey = catalogIdKey(route.params.id)
+    const installedFile = Object.values(instanceProjects.value).find((x) => {
+      if (!x?.metadata) return false
+      const stored = catalogIdKey(x.metadata.project_id)
+      if (!stored) return false
+      return (
+        stored === catalogIdKey(data.value.id) ||
+        stored === catalogIdKey(data.value.slug) ||
+        stored === routeKey
+      )
+    })
     if (installedFile) {
       installed.value = true
       installedVersion.value = installedFile.metadata.version_id

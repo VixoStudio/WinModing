@@ -24,6 +24,14 @@
     @ignore="ignoreUpdate"
     @deps="downloadDependencies"
   />
+  <Pagination
+    v-if="projects.length > 0"
+    :page="currentPage"
+    :count="Math.ceil(search.length / 20)"
+    class="pagination-before"
+    :link-function="(page) => `?page=${page}`"
+    @switch-page="switchPage"
+  />
   <Card v-if="projects.length > 0" class="list-card">
     <div class="table">
       <div class="table-row table-head" :class="{ 'show-options': selected.length > 0 }">
@@ -354,13 +362,15 @@ import AddContentButton from '@/components/ui/AddContentButton.vue'
 import ModToolbar from '@/pages/instance/mods/ModToolbar.vue'
 import ModNotices from '@/pages/instance/mods/ModNotices.vue'
 import { prettyVersion } from '@/composables/useModList.js'
+import { prefetchMedia } from '@/helpers/media.js'
 import { projectUrl } from '@/helpers/links.js'
 import {
+  catalogIdKey,
   get_organization_many,
   get_project_many,
   get_team_many,
   get_version_many,
-  sourceLabel as sourceName,
+  sourceLabel,
 } from '@/helpers/cache.js'
 import { profile_listener } from '@/helpers/events.js'
 import ModalWrapper from '@/components/ui/modal/ModalWrapper.vue'
@@ -420,15 +430,14 @@ function stemName(value) {
 }
 
 function updateMatchesProject(item, project) {
-  const pid = String(item.projectId || item.project_id || '').toLowerCase()
+  const pid = catalogIdKey(item.projectId || item.project_id || '')
   if (!pid) return false
   const file = String(project.file_name || project.path || '').split(/[\\/]/).pop()
   const candidates = [project.id, project.slug, file, stemName(file), stemName(project.name)]
-  return candidates.some(
-    (value) =>
-      !!value &&
-      (String(value).toLowerCase() === pid || stemName(value) === stemName(pid)),
-  )
+  return candidates.some((value) => {
+    const key = catalogIdKey(value)
+    return !!key && (key === pid || stemName(key) === stemName(pid))
+  })
 }
 
 function isIgnored(mod) {
@@ -497,9 +506,19 @@ function uniqueProjects(list) {
   return out
 }
 
+function sourceName(source) {
+  const value = String(source ?? '').toLowerCase()
+  if (value.includes('local')) return i18n('mods.sourceLocal')
+  return sourceLabel(source)
+}
+
 function fileToProject(path, file) {
   const fileName = file.file_name || file.filename || String(path).split(/[\\/]/).pop()
   const versionNumber = file.metadata?.version_number || file.metadata?.versionNumber || null
+  const rawProjectId = file.metadata?.project_id || null
+  const isLocal =
+    String(file.metadata?.source || '').toLowerCase().includes('local') ||
+    String(rawProjectId || '').toLowerCase().startsWith('local:')
   return {
     path,
     name: prettyJarName(fileName) || String(fileName),
@@ -509,10 +528,11 @@ function fileToProject(path, file) {
     icon: file.metadata?.icon_url || null,
     disabled: String(fileName).toLowerCase().endsWith('.disabled'),
     outdated: false,
-    project_type: file.project_type || (String(path).startsWith('mods/') ? 'mod' : null),
-    id: file.metadata?.project_id || null,
-    slug: file.metadata?.project_id || null,
-    source: file.metadata?.source,
+    project_type: file.project_type || file.metadata?.project_type || (String(path).startsWith('mods/') ? 'mod' : null),
+    // Local / third-party files are not Modrinth projects: no project link.
+    id: isLocal ? null : rawProjectId,
+    slug: isLocal ? null : rawProjectId,
+    source: isLocal ? 'local' : file.metadata?.source,
     updateVersion: file.update_version_id || null,
   }
 }
@@ -544,7 +564,11 @@ async function initProjects(cacheBehaviour) {
   const fetchProjects = []
   const fetchVersions = []
   for (const value of Object.values(profileProjects)) {
-    if (value.metadata?.project_id) fetchProjects.push(value.metadata.project_id)
+    const source = String(value.metadata?.source || '').toLowerCase()
+    const projectId = String(value.metadata?.project_id || '')
+    const isLocal = source.includes('local') || projectId.startsWith('local:')
+    if (isLocal) continue
+    if (projectId) fetchProjects.push(projectId)
     if (value.metadata?.version_id) fetchVersions.push(value.metadata.version_id)
   }
 
@@ -565,10 +589,18 @@ async function initProjects(cacheBehaviour) {
 
     const hydrated = local.map((item) => ({ ...item }))
     for (const project of hydrated) {
+      // Files added by the user ("from file") are third-party/local content and
+      // must never be matched with or displayed as Modrinth projects.
+      if (String(project.source || '').toLowerCase().includes('local')) continue
       const file = profileProjects[project.path]
       if (!file?.metadata) continue
+      const metaKey = catalogIdKey(file.metadata.project_id)
       const api = projectsList.find(
-        (item) => file.metadata.project_id === item.id || file.metadata.project_id === item.slug,
+        (item) =>
+          catalogIdKey(item.id) === metaKey ||
+          catalogIdKey(item.slug) === metaKey ||
+          file.metadata.project_id === item.id ||
+          file.metadata.project_id === item.slug,
       )
       const version = versionsList.find((item) => file.metadata.version_id === item.id)
       if (!api) continue
@@ -746,6 +778,22 @@ const sortProjects = (filter) => {
   }
 }
 
+// Start downloading/caching icons for the whole visible page immediately so
+// they appear together instead of popping in one by one.
+watch(
+  [search, currentPage],
+  () => {
+    const start = (currentPage.value - 1) * 20
+    prefetchMedia(
+      search.value
+        .slice(start, start + 20)
+        .map((mod) => mod.icon)
+        .filter(Boolean),
+    )
+  },
+  { immediate: true },
+)
+
 const updateAll = async () => {
   working.value = true
   try {
@@ -755,7 +803,7 @@ const updateAll = async () => {
         projectId: project.id,
         versionId: project.updateVersion?.id || null,
         source: project.source,
-        project_type: project.project_type,
+        project_type: project.project_type || 'mod',
       }).catch(handleError)
       project.updating = false
     }
@@ -930,7 +978,13 @@ watch(selectAll, () => {
 })
 
 const switchPage = (page) => {
+  if (page === currentPage.value) return
   currentPage.value = page
+  requestAnimationFrame(() => {
+    const anchor =
+      document.querySelector('.pagination-before') || document.querySelector('.list-card')
+    anchor?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  })
 }
 
 const refreshingProjects = ref(false)
@@ -1496,5 +1550,9 @@ onUnmounted(() => {
 
 .pagination-after {
   margin-bottom: 5rem;
+}
+
+.pagination-before {
+  margin: 0.25rem 0 0.75rem;
 }
 </style>

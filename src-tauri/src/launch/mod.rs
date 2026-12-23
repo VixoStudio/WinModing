@@ -1,6 +1,7 @@
 mod args;
 mod install;
 mod loader;
+pub mod modern_loader;
 mod memory;
 mod natives;
 mod process;
@@ -28,6 +29,56 @@ pub struct LaunchReceipt {
     pub pid: u32,
     pub java_path: String,
     pub xmx_mb: u64,
+    /// Unique id of this launch (a profile may run several accounts at once).
+    pub launch_id: String,
+    pub account_id: String,
+    pub username: String,
+}
+
+/// Unique natives directory used by a launch (removed when the process exits).
+pub fn launch_natives_dir(paths: &AppPaths, instance_id: &str, launch_id: &str) -> std::path::PathBuf {
+    natives::fresh_natives_dir(&paths.instance_dir(instance_id), launch_id)
+}
+
+/// Ensure the official log4j2 config referenced by the version JSON is present and
+/// return its path, so vanilla/Fabric clients write `logs/latest.log`.
+async fn ensure_log_config(
+    http: &HttpPool,
+    paths: &AppPaths,
+    document: &args::VersionDocument,
+) -> Option<std::path::PathBuf> {
+    let file = document
+        .logging
+        .as_ref()?
+        .client
+        .as_ref()?
+        .file
+        .as_ref()?;
+    if file.id.trim().is_empty() || file.url.trim().is_empty() {
+        return None;
+    }
+    let dest = paths
+        .assets
+        .join("log_configs")
+        .join(install::safe_log_config_name(&file.id));
+    let hash = file
+        .sha1
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(crate::domain::ContentHash::sha1);
+    let result = if let Some(hash) = hash {
+        http.download_verified(&file.url, &dest, &hash).await
+    } else {
+        http.download_to(&file.url, &dest).await
+    };
+    match result {
+        Ok(()) => Some(dest),
+        Err(err) => {
+            log::warn!("log4j config download failed ({}): {err}", file.url);
+            None
+        }
+    }
 }
 
 pub async fn launch_instance(
@@ -39,6 +90,7 @@ pub async fn launch_instance(
     account: &StoredAccount,
     requested_xmx_mb: Option<u64>,
     server: Option<String>,
+    world: Option<String>,
     logs: tokio::sync::mpsc::UnboundedSender<LogLine>,
 ) -> Result<LaunchReceipt, LauncherError> {
     if !crate::domain::instance_id_is_safe(instance_id) {
@@ -55,9 +107,42 @@ pub async fn launch_instance(
                 id: instance_id.to_string(),
                 reason: "instance does not exist".into(),
             })?;
+    // Profiles imported from other launchers, or whose download was cut short,
+    // have no vanilla files yet. Install them here instead of failing with
+    // "version is not installed"; the status line goes to the game console.
+    let version_json = paths.version_json(&instance.game_version);
+    let version_jar = paths.version_jar(&instance.game_version);
+    if !version_json.is_file() || !version_jar.is_file() {
+        let _ = logs.send(LogLine {
+            instance_id: instance.id.clone(),
+            stream: "launcher".into(),
+            line: format!(
+                "WinModing: Minecraft {} не установлен — скачиваю…",
+                instance.game_version
+            ),
+        });
+        let report =
+            install::install_vanilla(http, paths, &instance.game_version, |_progress| {}).await?;
+        let _ = cache
+            .mark_version_installed(
+                &report.version_id,
+                "release",
+                &paths.version_json(&report.version_id).display().to_string(),
+            )
+            .await;
+        let _ = logs.send(LogLine {
+            instance_id: instance.id.clone(),
+            stream: "launcher".into(),
+            line: format!(
+                "WinModing: Minecraft {} установлен",
+                instance.game_version
+            ),
+        });
+    }
     let document = loader::resolve_document(
         http,
         paths,
+        &paths.instance_dir(&instance.id),
         &instance.game_version,
         instance.loader,
         instance.loader_version.as_deref(),
@@ -119,10 +204,20 @@ pub async fn launch_instance(
         }
     };
     let java_path = prefer_hidden_java(&runtime.path);
-
-    let natives_dir = natives::fresh_natives_dir(&paths.instance_dir(instance_id));
+    let launch_id = uuid::Uuid::new_v4().simple().to_string();
+    let instance_root = paths.instance_dir(instance_id);
+    let natives_dir = natives::fresh_natives_dir(&instance_root, &launch_id);
+    // Modern manifests point JVM paths at subdirectories of the natives folder
+    // (`${natives_directory}/java`, `/jna`, `/lwjgl`, `/netty`); older ones use the
+    // root directly. Populate both so every Minecraft version finds its libraries.
+    let java_natives = natives_dir.join("java");
+    for sub in ["java", "jna", "lwjgl", "netty"] {
+        let sub_dir = natives_dir.join(sub);
+        std::fs::create_dir_all(&sub_dir).map_err(|err| crate::error::io_at(&sub_dir, err))?;
+    }
     for jar in &native_jars {
         natives::extract_natives(jar, &natives_dir)?;
+        natives::extract_natives(jar, &java_natives)?;
     }
     let separator = classpath_separator();
     let classpath_str = classpath
@@ -130,6 +225,30 @@ pub async fn launch_instance(
         .map(|path| path.display().to_string())
         .collect::<Vec<_>>()
         .join(separator);
+    // Licensed Microsoft accounts are launched the same way as the official
+    // Minecraft Launcher (brand, version, clientId and xuid in the command line).
+    let official_msa = account.kind == "microsoft";
+    let (launcher_name, launcher_version) = if official_msa {
+        (
+            "minecraft-launcher".to_string(),
+            OFFICIAL_LAUNCHER_VERSION.to_string(),
+        )
+    } else {
+        (
+            crate::protocol::LAUNCHER_NAME.to_string(),
+            crate::protocol::LAUNCHER_VERSION.to_string(),
+        )
+    };
+    let client_id = if official_msa {
+        official_client_id(&account.uuid)
+    } else {
+        String::new()
+    };
+    let xuid = if official_msa {
+        account.xuid.clone().unwrap_or_default()
+    } else {
+        String::new()
+    };
     let tokens = LaunchTokens {
         username: account.username.clone(),
         uuid: account.uuid.clone(),
@@ -139,6 +258,10 @@ pub async fn launch_instance(
             "ely" => "mojang".into(),
             _ => "legacy".into(),
         },
+        launcher_name,
+        launcher_version,
+        client_id,
+        xuid,
         version_name: instance.game_version.clone(),
         version_type: document
             .version_type
@@ -168,7 +291,13 @@ pub async fn launch_instance(
         .unwrap_or(java_path);
 
     let mut flags = memory_flags(heap);
-    flags.extend(gc_flags(select_gc(runtime.major, heap.xmx_mb)));
+    flags.extend(gc_flags(runtime.major, select_gc(runtime.major, heap.xmx_mb)));
+    if let Some(log_config) = ensure_log_config(http, paths, &document).await {
+        flags.push(format!(
+            "-Dlog4j.configurationFile={}",
+            log_config.display()
+        ));
+    }
     flags.extend([
         "-XX:+UnlockExperimentalVMOptions".into(),
         "-XX:+UseStringDeduplication".into(),
@@ -197,6 +326,22 @@ pub async fn launch_instance(
             "-Dminecraft.api.services.host=https://mojang-api.ely.by".into(),
         ]);
     }
+    if official_msa {
+        // Older version JSONs do not always include these placeholders; add
+        // them only when the manifest itself does not already declare them.
+        if !args::argument_list_matches(&document.arguments.jvm, &host, |text| text.starts_with("-Dminecraft.launcher.brand=")) {
+            flags.push(format!(
+                "-Dminecraft.launcher.brand={}",
+                tokens.launcher_name
+            ));
+        }
+        if !args::argument_list_matches(&document.arguments.jvm, &host, |text| text.starts_with("-Dminecraft.launcher.version=")) {
+            flags.push(format!(
+                "-Dminecraft.launcher.version={}",
+                tokens.launcher_version
+            ));
+        }
+    }
     let extra_jvm = extra
         .get("extraLaunchArgs")
         .and_then(|value| value.as_array())
@@ -211,10 +356,34 @@ pub async fn launch_instance(
                 .filter_map(|value| value.as_str().map(str::to_string)),
         );
     }
-    let extra_game = server
+    let mut extra_game = server
         .as_deref()
         .map(|address| args::server_launch_args(&instance.game_version, address))
         .unwrap_or_default();
+    extra_game.extend(
+        world
+            .as_deref()
+            .map(|name| args::world_launch_args(&instance.game_version, name))
+            .unwrap_or_default(),
+    );
+    // The official launcher always passes `--userType` itself (modern version
+    // manifests no longer list `${user_type}`), plus `--clientId`/`--xuid` for
+    // licensed accounts. Add whatever the manifest is missing.
+    let manifest_emits = |flag: &str| args::argument_list_emits(&document.arguments.game, &host, flag);
+    if !manifest_emits("--userType") {
+        extra_game.push("--userType".into());
+        extra_game.push(tokens.user_type.clone());
+    }
+    if official_msa {
+        if !manifest_emits("--clientId") && !tokens.client_id.is_empty() {
+            extra_game.push("--clientId".into());
+            extra_game.push(tokens.client_id.clone());
+        }
+        if !manifest_emits("--xuid") && !tokens.xuid.is_empty() {
+            extra_game.push("--xuid".into());
+            extra_game.push(tokens.xuid.clone());
+        }
+    }
     let mut plan = assemble_command(&java_path, &document, &host, &tokens, flags, &extra_game)?;
     let env_from_instance = extra
         .get("customEnvVars")
@@ -233,7 +402,6 @@ pub async fn launch_instance(
     } else {
         plan.env_vars.extend(global.custom_env_vars.clone());
     }
-    let instance_root = paths.instance_dir(instance_id);
     let fullscreen = extra
         .get("forceFullscreen")
         .and_then(|value| value.as_bool())
@@ -243,7 +411,13 @@ pub async fn launch_instance(
         .and_then(|value| value.as_array())
         .and_then(|row| Some((json_u32(row.first()?)?, json_u32(row.get(1)?)?)))
         .unwrap_or((global.game_resolution[0], global.game_resolution[1]));
-    write_mc_options(&instance_root, fullscreen, resolution);
+    write_mc_options(
+        &instance_root,
+        fullscreen,
+        resolution,
+        &global.screenshot_key,
+        &instance.game_version,
+    );
     let hooks = extra.get("hooks").cloned().unwrap_or(serde_json::json!({}));
     let pre = hooks
         .get("pre_launch")
@@ -291,19 +465,38 @@ pub async fn launch_instance(
     );
     let dump_path = instance_root.join("winmoding-last-launch.txt");
     let _ = tokio::fs::write(&dump_path, dump).await;
-    let pid = spawn_game(games, instance_id, &plan, logs).await?;
+    let pid = spawn_game(games, instance_id, &launch_id, &plan, logs).await?;
     tokio::time::sleep(std::time::Duration::from_millis(2800)).await;
-    if let Some(code) = games.poll_exit(instance_id) {
+    if let Some(exit) = games.poll_exit(instance_id, &launch_id) {
+        games.finish_launch(instance_id, &launch_id);
+        let _ = std::fs::remove_dir_all(&natives_dir);
+        if exit.stopped {
+            return Err(LauncherError::Message("Minecraft was stopped during startup".into()));
+        }
         let excerpt = crate::logs::crash_excerpt(paths, instance_id);
         return Err(LauncherError::Message(format!(
-            "Minecraft exited immediately (code {code}). {excerpt}"
+            "Minecraft exited immediately (code {}). {excerpt}",
+            exit.code
         )));
     }
     Ok(LaunchReceipt {
         pid,
         java_path,
         xmx_mb: heap.xmx_mb,
+        launch_id,
+        account_id: account.id.clone(),
+        username: account.username.clone(),
     })
+}
+
+/// Version reported in `-Dminecraft.launcher.version` for licensed accounts.
+const OFFICIAL_LAUNCHER_VERSION: &str = "3.11.30";
+
+/// Official-launcher style `--clientId` value (base64 of a dashed UUID).
+fn official_client_id(uuid: &str) -> String {
+    use base64::Engine;
+    let dashed = crate::auth::dashed_uuid(uuid.trim());
+    base64::engine::general_purpose::STANDARD.encode(dashed.as_bytes())
 }
 
 fn json_u32(value: &serde_json::Value) -> Option<u32> {
@@ -314,34 +507,111 @@ fn json_u32(value: &serde_json::Value) -> Option<u32> {
         .or_else(|| value.as_str()?.parse().ok())
 }
 
-fn write_mc_options(root: &std::path::Path, fullscreen: bool, resolution: (u32, u32)) {
+fn write_mc_option_line(body: &mut String, key: &str, value: &str) {
+    let prefix = format!("{key}:");
+    if let Some(index) = body.lines().position(|line| line.starts_with(&prefix)) {
+        let mut lines: Vec<String> = body.lines().map(str::to_string).collect();
+        lines[index] = format!("{key}:{value}");
+        *body = lines.join("\n");
+        if !body.ends_with('\n') {
+            body.push('\n');
+        }
+    } else {
+        if !body.is_empty() && !body.ends_with('\n') {
+            body.push('\n');
+        }
+        body.push_str(&format!("{key}:{value}\n"));
+    }
+}
+
+fn version_at_least(game_version: &str, min_major: u32, min_minor: u32, min_patch: u32) -> bool {
+    let mut parts = game_version.split(|ch: char| !ch.is_ascii_digit());
+    let major = parts.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+    let minor = parts.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+    let patch = parts.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+    (major, minor, patch) >= (min_major, min_minor, min_patch)
+}
+
+/// Value for `key_key.screenshot` in the format the instance's options.txt uses:
+/// modern Minecraft stores named keys (`key.keyboard.f2`), older releases store
+/// GLFW numeric codes (290..=301) or legacy LWJGL2 codes (59..=68, 87, 88).
+fn screenshot_binding_value(body: &str, key: &str, game_version: &str) -> String {
+    let key = key.trim().to_ascii_uppercase();
+    let n: u32 = key
+        .strip_prefix('F')
+        .and_then(|value| value.parse::<u32>().ok())
+        .filter(|value| (1..=12).contains(value))
+        .unwrap_or(2);
+    let existing = body
+        .lines()
+        .find_map(|line| line.strip_prefix("key_key.screenshot:"))
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let named_format = match existing {
+        Some(value) if value.starts_with("key.") => true,
+        Some(value) if value.chars().all(|ch| ch.is_ascii_digit()) => false,
+        _ => {
+            body.lines().any(|line| {
+                line.split_once(':').is_some_and(|(name, value)| {
+                    name.starts_with("key_")
+                        && (value.trim().starts_with("key.") || value.trim().starts_with("key.mouse."))
+                })
+            }) || version_at_least(game_version, 1, 21, 9)
+        }
+    };
+    if named_format {
+        format!("key.keyboard.f{n}")
+    } else if version_at_least(game_version, 1, 13, 0) {
+        (289 + n).to_string()
+    } else if n <= 10 {
+        (58 + n).to_string()
+    } else if n == 11 {
+        "87".to_string()
+    } else {
+        "88".to_string()
+    }
+}
+
+fn write_mc_options(
+    root: &std::path::Path,
+    fullscreen: bool,
+    resolution: (u32, u32),
+    screenshot_key: &str,
+    game_version: &str,
+) {
     let path = root.join("options.txt");
     let mut body = std::fs::read_to_string(&path).unwrap_or_default();
-    let pairs = [
-        (
-            "fullscreen",
-            if fullscreen { "true" } else { "false" }.to_string(),
-        ),
-        ("overrideWidth", resolution.0.to_string()),
-        ("overrideHeight", resolution.1.to_string()),
-    ];
-    for (key, value) in pairs {
-        let prefix = format!("{key}:");
-        if let Some(index) = body.lines().position(|line| line.starts_with(&prefix)) {
-            let mut lines: Vec<String> = body.lines().map(str::to_string).collect();
-            lines[index] = format!("{key}:{value}");
-            body = lines.join("\n");
-            if !body.ends_with('\n') {
-                body.push('\n');
-            }
-        } else {
-            if !body.is_empty() && !body.ends_with('\n') {
-                body.push('\n');
-            }
-            body.push_str(&format!("{key}:{value}\n"));
+    write_mc_option_line(
+        &mut body,
+        "fullscreen",
+        if fullscreen { "true" } else { "false" },
+    );
+    write_mc_option_line(&mut body, "overrideWidth", &resolution.0.to_string());
+    write_mc_option_line(&mut body, "overrideHeight", &resolution.1.to_string());
+    let screenshot_value = screenshot_binding_value(&body, screenshot_key, game_version);
+    write_mc_option_line(&mut body, "key_key.screenshot", &screenshot_value);
+    let _ = std::fs::write(path, body);
+}
+
+/// Executes the per-instance or global post-exit hook after the game process has ended.
+pub(crate) fn run_post_exit_hook(paths: &AppPaths, instance_id: &str) {
+    let instance_root = paths.instance_dir(instance_id);
+    let global = crate::settings::load(paths);
+    let extra = crate::content::read_options(&instance_root);
+    let hooks = extra.get("hooks").cloned().unwrap_or(serde_json::json!({}));
+    let post = hooks
+        .get("post_exit")
+        .or_else(|| hooks.get("postExit"))
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .or(global.hooks.post_exit);
+    if let Some(command) = post {
+        if let Err(err) = run_hook(&command, &instance_root) {
+            log::warn!("post-exit hook failed for {instance_id}: {err}");
         }
     }
-    let _ = std::fs::write(path, body);
 }
 
 fn run_hook(command: &str, cwd: &std::path::Path) -> Result<(), LauncherError> {

@@ -345,9 +345,14 @@ const [
     .catch(handleError),
 ])
 if (!Array.isArray(loaders.value) || loaders.value.length === 0) {
-  loaders.value = ['fabric', 'forge', 'quilt', 'neoforge']
+  loaders.value = ['fabric', 'quilt']
 }
+// WinModing currently installs/launches Vanilla, Fabric and Quilt Java profiles.
+const supportedLoaders = new Set(['vanilla', 'fabric', 'quilt'])
+loaders.value = loaders.value.filter((name) => supportedLoaders.has(String(name).toLowerCase()))
 if (!loaders.value.includes('vanilla')) loaders.value.unshift('vanilla')
+if (!loaders.value.includes('fabric')) loaders.value.push('fabric')
+if (!loaders.value.includes('quilt')) loaders.value.push('quilt')
 
 const game_versions = computed(() => {
   const versions = Array.isArray(all_game_versions.value)
@@ -458,20 +463,20 @@ const reset_icon = () => {
   display_icon.value = null
 }
 
+function loaderVersionIds(pack) {
+  return (pack?.versions ?? [])
+    .map((item) =>
+      typeof item === 'string' ? item : item?.version || item?.id || item?.loader?.version || '',
+    )
+    .filter(Boolean)
+}
+
 const selectable_versions = computed(() => {
   if (!game_version.value) return []
-  if (loader.value === 'fabric') {
-    return fabric_versions.value?.gameVersions?.[0]?.loaders?.map((item) => item.id) ?? []
-  }
-  if (loader.value === 'forge') {
-    return forge_versions.value?.gameVersions?.find((item) => item.id === game_version.value)?.loaders?.map((item) => item.id) ?? []
-  }
-  if (loader.value === 'quilt') {
-    return quilt_versions.value?.gameVersions?.[0]?.loaders?.map((item) => item.id) ?? []
-  }
-  if (loader.value === 'neoforge') {
-    return neoforge_versions.value?.gameVersions?.find((item) => item.id === game_version.value)?.loaders?.map((item) => item.id) ?? []
-  }
+  if (loader.value === 'fabric') return loaderVersionIds(fabric_versions.value)
+  if (loader.value === 'forge') return loaderVersionIds(forge_versions.value)
+  if (loader.value === 'quilt') return loaderVersionIds(quilt_versions.value)
+  if (loader.value === 'neoforge') return loaderVersionIds(neoforge_versions.value)
   return []
 })
 

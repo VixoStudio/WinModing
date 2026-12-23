@@ -1,5 +1,7 @@
 <script setup>
 import { ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import { invoke } from '@tauri-apps/api/core'
 import { LogOutIcon, LogInIcon, BoxIcon, FolderSearchIcon, TrashIcon, PirateShipIcon, UpdatedIcon } from '@modrinth/assets'
 import { Card, Slider, DropdownSelect, Toggle, Button, Chips } from '@modrinth/ui'
 import { handleError, useTheming } from '@/store/state'
@@ -30,9 +32,16 @@ const development_build = false
 const pageOptions = ['Home', 'Library']
 const catalogSourceOptions = ['modrinth', 'curseforge', 'both']
 const catalogPageSizes = [5, 10, 15, 20, 50, 100]
+const screenshotKeyOptions = ['F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12'].map(
+  (key) => ({ id: key, label: key }),
+)
 
 const themeStore = useTheming()
+const router = useRouter()
 const { t: i18n, locale, setLocale, localeOptions } = useI18n()
+async function openDownloadsFolder() {
+  await invoke('open_downloads_folder').catch(handleError)
+}
 function catalogSourceLabel(item) {
   if (item === 'curseforge') return i18n.value('browse.sourceCurseforge')
   if (item === 'both') return i18n.value('browse.sourceBoth')
@@ -62,9 +71,10 @@ const settings = ref(fetchSettings ?? (await get()))
 
 const maxMemory = ref(Math.floor(((await get_max_memory().catch(handleError)) || 33554432) / 1024))
 
+let settingsSaveTimer = null
 watch(
   settings,
-  async (newSettings, oldSettings) => {
+  (newSettings, oldSettings) => {
     // Vue 3 watch: (newValue, oldValue). Saving oldValue was why catalog/settings looked unsaved.
     if (!newSettings) return
     if (
@@ -101,7 +111,10 @@ watch(
       setSettings.custom_dir = null
     }
 
-    await set(setSettings).catch(handleError)
+    clearTimeout(settingsSaveTimer)
+    settingsSaveTimer = setTimeout(() => {
+      set(setSettings).catch(handleError)
+    }, 300)
   },
   { deep: true },
 )
@@ -217,6 +230,27 @@ await getBranches()
           @change="(e) => setLocale(e?.option?.id || e?.id || 'en')"
         />
       </div>
+      <div class="adjacent-input">
+        <label for="screenshot-key">
+          <span class="label__title">{{ i18n('settings.screenshotKey') }}</span>
+          <span class="label__description">{{ i18n('settings.screenshotKeyHint') }}</span>
+        </label>
+        <DropdownSelect
+          id="screenshot-key"
+          name="Screenshot key"
+          :options="screenshotKeyOptions"
+          :model-value="screenshotKeyOptions.find((item) => item.id === (settings.screenshot_key || 'F2'))"
+          :display-name="(item) => item?.label"
+          @change="
+            (e) => {
+              const next = String(e?.option?.id || e?.id || e || 'F2').toUpperCase()
+              settings.screenshot_key = screenshotKeyOptions.some((item) => item.id === next)
+                ? next
+                : 'F2'
+            }
+          "
+        />
+      </div>
       <ConfirmModalWrapper ref="purgeCacheConfirmModal" :title="i18n('settings.purgeTitle')"
         :description="i18n('settings.purgeBody')"
         :has-to-type="false" :proceed-label="i18n('settings.purgeCache')" @proceed="purgeCache" />
@@ -231,6 +265,20 @@ await getBranches()
           <TrashIcon />
           {{ i18n('settings.purgeCache') }}
         </button>
+      </div>
+    </Card>
+    <Card>
+      <div class="label">
+        <h3>
+          <span class="label__title size-card-header">{{ i18n('settings.tools') }}</span>
+        </h3>
+      </div>
+      <p class="label__description">{{ i18n('settings.toolsHint') }}</p>
+      <div class="input-group" style="display: flex; flex-wrap: wrap; gap: 0.5rem">
+        <Button @click="router.push('/servers')">{{ i18n('nav.servers') }}</Button>
+        <Button @click="router.push('/local-servers')">{{ i18n('nav.localServers') }}</Button>
+        <Button @click="router.push('/native-clients')">{{ i18n('nav.nativeClients') }}</Button>
+        <Button @click="openDownloadsFolder">{{ i18n('settings.downloadsFolder') }}</Button>
       </div>
     </Card>
     <Card>
@@ -308,6 +356,21 @@ await getBranches()
           <span class="label__description">{{ i18n('settings.discordHint') }}</span>
         </label>
         <Toggle id="disable-discord-rpc" v-model="settings.discord_rpc" :checked="settings.discord_rpc" />
+      </div>
+      <div class="adjacent-input">
+        <label for="discord-client-id">
+          <span class="label__title">{{ i18n('settings.discordClientId') }}</span>
+          <span class="label__description">{{ i18n('settings.discordClientIdHint') }}</span>
+        </label>
+        <input
+          id="discord-client-id"
+          v-model="settings.discord_client_id"
+          type="text"
+          inputmode="numeric"
+          maxlength="32"
+          placeholder="356875570916753438"
+          autocomplete="off"
+        />
       </div>
       <div class="adjacent-input">
         <label for="network-proxy">
@@ -402,15 +465,7 @@ await getBranches()
           <span class="label__title">{{ i18n('settings.maxDownloads') }}</span>
           <span class="label__description">{{ i18n('settings.maxDownloadsHint') }}</span>
         </label>
-        <Slider id="max-downloads" v-model="settings.max_concurrent_downloads" :min="1" :max="10" :step="1" />
-      </div>
-
-      <div class="adjacent-input">
-        <label for="max-writes">
-          <span class="label__title">{{ i18n('settings.maxWrites') }}</span>
-          <span class="label__description">{{ i18n('settings.maxWritesHint') }}</span>
-        </label>
-        <Slider id="max-writes" v-model="settings.max_concurrent_writes" :min="1" :max="50" :step="1" />
+        <Slider id="max-downloads" v-model="settings.max_concurrent_downloads" :min="1" :max="24" :step="1" />
       </div>
     </Card>
     <Card>
@@ -455,7 +510,7 @@ await getBranches()
           <span class="label__title">{{ i18n('settings.javaMemory') }}</span>
           <span class="label__description">{{ i18n('settings.javaMemoryHint') }}</span>
         </label>
-        <Slider id="max-memory" v-model="settings.memory.maximum" :min="8" :max="maxMemory" :step="64" unit="mb" />
+        <Slider id="max-memory" v-model="settings.memory.maximum" :min="1024" :max="maxMemory" :step="64" unit="mb" />
       </div>
     </Card>
     <Card>

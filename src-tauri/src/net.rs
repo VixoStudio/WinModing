@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, USER_AGENT};
@@ -16,22 +16,38 @@ const MAX_ATTEMPTS: u32 = 3;
 const API_CACHE_TTL_SECS: i64 = 600;
 const SEARCH_CACHE_TTL_SECS: i64 = 90;
 const MANIFEST_CACHE_TTL_SECS: i64 = 43_200;
-const API_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(6);
+const API_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
 const AUTH_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const AUTH_REQUEST_TIMEOUT: Duration = Duration::from_secs(90);
 const SKIP_CONNECT_SECS: u64 = 10 * 60;
 const SKIP_UNAVAILABLE_SECS: u64 = 30 * 60;
-const MILLIDA_API: &str = "https://api.millida.net/v2";
+/// Millida relays answer on both the .net and .trade domains; racing both and
+/// remembering the faster one makes RF catalog + image access resilient.
+const MILLIDA_APIS: &[&str] = &["https://api.millida.net/v2", "https://api.millida.trade/v2"];
 const MILLIDA_MR: &str = "https://api.millida.net/v2/launcher/mr";
 const MILLIDA_CF: &str = "https://api.millida.net/v2/launcher/cf";
 
 #[derive(Clone)]
 pub struct HttpPool {
+    inner: Arc<RwLock<PoolClients>>,
+}
+
+#[derive(Clone)]
+struct PoolClients {
     client: reqwest::Client,
     /// Extra clients: SOCKS with remote DNS, then direct. Used when the
     /// first hop (HTTP system proxy) still exits inside a blocked network.
     alts: Vec<reqwest::Client>,
+}
+
+impl PoolClients {
+    fn all(&self) -> Vec<reqwest::Client> {
+        let mut clients = Vec::with_capacity(1 + self.alts.len());
+        clients.push(self.client.clone());
+        clients.extend(self.alts.iter().cloned());
+        clients
+    }
 }
 
 enum ClientHop {
@@ -42,8 +58,19 @@ enum ClientHop {
 }
 
 impl HttpPool {
-    pub fn primary(&self) -> &reqwest::Client {
-        &self.client
+    pub fn primary(&self) -> reqwest::Client {
+        self.inner
+            .read()
+            .unwrap_or_else(|err| err.into_inner())
+            .client
+            .clone()
+    }
+
+    pub(crate) fn clients(&self) -> Vec<reqwest::Client> {
+        self.inner
+            .read()
+            .unwrap_or_else(|err| err.into_inner())
+            .all()
     }
 
     pub fn new() -> Result<Self, LauncherError> {
@@ -100,17 +127,100 @@ impl HttpPool {
         })?;
 
         log::info!(
-            "http pool hops={} (connect={}ms) preferred={:?} proxies={:?}",
+            "http pool hops={} (connect={}ms) preferred={} discovered={}",
             1 + alts.len(),
             connect.as_millis(),
-            preferred,
-            discovered
+            preferred.len(),
+            discovered.len()
         );
-        Ok(Self { client, alts })
+        Ok(Self {
+            inner: Arc::new(RwLock::new(PoolClients { client, alts })),
+        })
     }
 
-    fn clients(&self) -> impl Iterator<Item = &reqwest::Client> {
-        std::iter::once(&self.client).chain(self.alts.iter())
+    fn replace_from(&self, other: &Self) {
+        let fresh = other
+            .inner
+            .read()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone();
+        *self.inner.write().unwrap_or_else(|err| err.into_inner()) = fresh;
+    }
+
+    /// Direct trusted HTTPS fetch, bypassing route memory and relay candidates.
+    /// Used for small authoritative metadata files where relays serve HTML.
+    pub async fn get_text_direct(&self, url: &str) -> Result<String, LauncherError> {
+        crate::protocol::assert_trusted_https(url)?;
+        self.get_text_once(url, &[]).await
+    }
+
+    /// Direct trusted HTTPS fetch without the JSON content-type check (Maven XML).
+    pub async fn get_text_raw(&self, url: &str) -> Result<String, LauncherError> {
+        crate::protocol::assert_trusted_https(url)?;
+        let response = self.send(url, &[]).await?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            return Err(LauncherError::Provider {
+                provider: host_of(url),
+                status: status.as_u16(),
+                body: trim_body(&body),
+            });
+        }
+        response
+            .text()
+            .await
+            .map_err(|source| LauncherError::Network {
+                url: url.to_string(),
+                source,
+            })
+    }
+
+    /// Cloud sync helpers for the statistics endpoint (plain text GET / PUT, e.g. kvdb.io).
+    pub async fn cloud_get_text(&self, url: &str) -> Result<String, LauncherError> {
+        let response = self.send(url, &[]).await?;
+        let status = response.status();
+        let body = response
+            .text()
+            .await
+            .map_err(|source| LauncherError::Network {
+                url: url.to_string(),
+                source,
+            })?;
+        if !status.is_success() {
+            return Err(LauncherError::Message(format!("HTTP {}", status.as_u16())));
+        }
+        Ok(body)
+    }
+
+    pub async fn cloud_put_text(&self, url: &str, body: &str) -> Result<(), LauncherError> {
+        let mut last: Option<LauncherError> = None;
+        for client in self.clients() {
+            match client
+                .put(url)
+                .header(reqwest::header::CONTENT_TYPE, "text/plain;charset=utf-8")
+                .body(body.to_string())
+                .send()
+                .await
+            {
+                Ok(response) => {
+                    if response.status().is_success() {
+                        return Ok(());
+                    }
+                    last = Some(LauncherError::Message(format!(
+                        "HTTP {}",
+                        response.status().as_u16()
+                    )));
+                }
+                Err(source) => {
+                    last = Some(LauncherError::Network {
+                        url: url.to_string(),
+                        source,
+                    });
+                }
+            }
+        }
+        Err(last.unwrap_or_else(|| LauncherError::Message("cloud put failed".into())))
     }
 
     pub async fn get_text(
@@ -135,31 +245,33 @@ impl HttpPool {
         candidates: Vec<String>,
         extra_headers: &[(&str, &str)],
     ) -> Result<String, LauncherError> {
-        let ordered = with_sticky_host(with_demoted_mirror(candidates));
-        let has_sticky = ordered
-            .first()
-            .and_then(|url| {
-                net_memory()
-                    .lock()
-                    .ok()
-                    .and_then(|memory| memory.sticky.get(host_family(url)).cloned())
-            })
-            .is_some();
+        let (ordered, best) = with_best_route(with_demoted_mirror(candidates));
         let mut skip = 0usize;
-        if has_sticky {
-            if let Some(preferred) = ordered.first() {
-                match self.get_text_once(preferred, extra_headers).await {
-                    Ok(body) => {
-                        remember_sticky_host(preferred);
+        if let Some(route) = best {
+            if let Some(preferred) = ordered.first().cloned() {
+                let started = Instant::now();
+                let probe = tokio::time::timeout(
+                    best_probe_timeout(&route),
+                    self.get_text_once(&preferred, extra_headers),
+                )
+                .await;
+                match probe {
+                    Ok(Ok(body)) => {
+                        remember_best_route(&preferred, started.elapsed().as_millis() as u64);
                         return Ok(body);
                     }
-                    Err(err) => {
-                        mark_skip_from_err(preferred, &err);
-                        // Dead sticky (e.g. api.modrinth.com on RU) must not stay preferred.
+                    Ok(Err(err)) => {
+                        log::info!("best mirror {} failed: {err}; racing fallbacks", route.base);
+                        mark_skip_from_err(&preferred, &err);
                         if is_connect_like(&err) {
-                            clear_sticky_host(preferred);
-                            demote_family_of(preferred);
+                            clear_best_route(&preferred);
+                            demote_family_of(&preferred);
                         }
+                        skip = 1;
+                    }
+                    Err(_) => {
+                        log::info!("best mirror {} timed out; racing fallbacks", route.base);
+                        clear_best_route(&preferred);
                         skip = 1;
                     }
                 }
@@ -174,12 +286,13 @@ impl HttpPool {
             let http = self.clone();
             let headers = headers.clone();
             pending.push(async move {
+                let started = Instant::now();
                 let refs: Vec<(&str, &str)> = headers
                     .iter()
                     .map(|(name, value)| (name.as_str(), value.as_str()))
                     .collect();
                 match http.get_text_once(&candidate, &refs).await {
-                    Ok(body) => Ok((candidate, body)),
+                    Ok(body) => Ok((candidate, body, started.elapsed().as_millis() as u64)),
                     Err(err) => Err((candidate, err)),
                 }
             });
@@ -188,8 +301,8 @@ impl HttpPool {
         let mut other = None;
         while let Some(item) = pending.next().await {
             match item {
-                Ok((url, body)) => {
-                    remember_sticky_host(&url);
+                Ok((url, body, ms)) => {
+                    remember_best_route(&url, ms);
                     return Ok(body);
                 }
                 Err((url, err)) => {
@@ -229,13 +342,20 @@ impl HttpPool {
                 body: trim_body(&body),
             });
         }
-        response
+        let body = response
             .text()
             .await
             .map_err(|source| LauncherError::Network {
                 url: url.to_string(),
                 source,
-            })
+            })?;
+        if !looks_like_json(&body) {
+            return Err(LauncherError::Message(format!(
+                "non-JSON response from {url}: {}",
+                trim_body(&body)
+            )));
+        }
+        Ok(body)
     }
 
     pub async fn get_json<T: serde::de::DeserializeOwned>(
@@ -249,25 +369,71 @@ impl HttpPool {
         })
     }
 
+    /// Fetch a small binary (icon / face) from the fastest available mirror.
+    /// The previously best mirror is probed first (with a short timeout), then
+    /// all remaining mirrors are raced in parallel; the winner is persisted.
     pub async fn get_bytes(&self, url: &str) -> Result<Vec<u8>, LauncherError> {
+        let candidates = with_demoted_mirror(usable_candidates(alternate_urls(url, &[])));
+        if candidates.is_empty() {
+            return Err(LauncherError::Message(format!("image fetch failed: {url}")));
+        }
+        let (ordered, best) = with_best_route(candidates);
         let mut last = None;
-        for candidate in with_sticky_host(with_demoted_mirror(usable_candidates(alternate_urls(
-            url,
-            &[],
-        )))) {
-            match self.get_bytes_once(&candidate).await {
-                Ok(bytes) => {
-                    remember_sticky_host(&candidate);
+        let mut skip = 0usize;
+        if let Some(route) = best {
+            if let Some(preferred) = ordered.first().cloned() {
+                let started = Instant::now();
+                match tokio::time::timeout(best_probe_timeout(&route), self.get_bytes_once(&preferred))
+                    .await
+                {
+                    Ok(Ok(bytes)) => {
+                        remember_best_route(&preferred, started.elapsed().as_millis() as u64);
+                        return Ok(bytes);
+                    }
+                    Ok(Err(err)) if err.should_try_mirror() => {
+                        log::info!("best media mirror {} failed: {err}; racing fallbacks", route.base);
+                        mark_skip_from_err(&preferred, &err);
+                        if is_connect_like(&err) {
+                            clear_best_route(&preferred);
+                            demote_family_of(&preferred);
+                        }
+                        skip = 1;
+                        last = Some(err);
+                    }
+                    Ok(Err(err)) => return Err(err),
+                    Err(_) => {
+                        log::info!("best media mirror {} timed out; racing fallbacks", route.base);
+                        clear_best_route(&preferred);
+                        skip = 1;
+                    }
+                }
+            }
+        }
+        let mut pending = FuturesUnordered::new();
+        for candidate in ordered.into_iter().skip(skip) {
+            let http = self.clone();
+            pending.push(async move {
+                let started = Instant::now();
+                match http.get_bytes_once(&candidate).await {
+                    Ok(bytes) => Ok((candidate, bytes, started.elapsed().as_millis() as u64)),
+                    Err(err) => Err((candidate, err)),
+                }
+            });
+        }
+        while let Some(item) = pending.next().await {
+            match item {
+                Ok((url, bytes, ms)) => {
+                    remember_best_route(&url, ms);
                     return Ok(bytes);
                 }
-                Err(err) if err.should_try_mirror() => {
-                    mark_skip_from_err(&candidate, &err);
+                Err((url, err)) if err.should_try_mirror() => {
+                    mark_skip_from_err(&url, &err);
                     if is_connect_like(&err) {
-                        demote_family_of(&candidate);
+                        demote_family_of(&url);
                     }
                     last = Some(err);
                 }
-                Err(err) => return Err(err),
+                Err((_, err)) => last = Some(err),
             }
         }
         Err(last.unwrap_or_else(|| LauncherError::Message(format!("image fetch failed: {url}"))))
@@ -346,7 +512,7 @@ impl HttpPool {
         let body = PostBody::Form(form_owned);
         let mut last = None;
         for client in self.clients() {
-            match dispatch_post(client, url, &body, true).await {
+            match dispatch_post(&client, url, &body, true).await {
                 Ok(value) => return Ok(value),
                 Err(err)
                     if err.should_try_mirror() || matches!(err, LauncherError::Network { .. }) =>
@@ -370,7 +536,7 @@ impl HttpPool {
         let body = PostBody::Json(payload);
         let mut last = None;
         for client in self.clients() {
-            match dispatch_post(client, url, &body, false).await {
+            match dispatch_post(&client, url, &body, false).await {
                 Ok(value) => {
                     return serde_json::from_value(value).map_err(|err| LauncherError::Auth {
                         reason: format!("bad JSON from {url}: {err}"),
@@ -387,21 +553,36 @@ impl HttpPool {
         Err(last.unwrap_or_else(|| LauncherError::Message(format!("POST failed: {url}"))))
     }
 
-    /// Rebuild clients so a VPN toggled after startup is picked up (WinINet / local SOCKS).
+    /// Rebuild clients so a VPN / proxy setting changed after startup is picked up.
+    /// The rebuilt clients are installed in place, so every clone of this pool sees them.
     pub fn refresh_proxies(&self) -> Result<Self, LauncherError> {
-        Self::new()
+        let fresh = Self::new()?;
+        self.replace_from(&fresh);
+        Ok(self.clone())
     }
 
-    /// Same as refresh, but with auth-friendly timeouts.
+    /// Fresh auth-friendly pool (longer timeouts) without replacing the shared API pool.
     pub fn refresh_proxies_auth(&self) -> Result<Self, LauncherError> {
         Self::for_auth()
     }
 
+    /// Direct trusted HTTPS download, bypassing relays and route memory.
+    pub async fn download_to_direct(&self, url: &str, dest: &Path) -> Result<(), LauncherError> {
+        crate::protocol::assert_trusted_https(url)?;
+        self.download_to_once(url, dest).await
+    }
+
     pub async fn download_to(&self, url: &str, dest: &Path) -> Result<(), LauncherError> {
         let mut last = None;
-        for candidate in with_demoted_mirror(usable_candidates(alternate_urls(url, &[]))) {
+        let (ordered, _best) =
+            with_best_route(with_demoted_mirror(usable_candidates(alternate_urls(url, &[]))));
+        for candidate in ordered {
+            let started = Instant::now();
             match self.download_to_once(&candidate, dest).await {
-                Ok(()) => return Ok(()),
+                Ok(()) => {
+                    remember_best_route(&candidate, started.elapsed().as_millis() as u64);
+                    return Ok(());
+                }
                 Err(err) if err.should_try_mirror() => {
                     mark_skip_from_err(&candidate, &err);
                     if is_connect_like(&err) {
@@ -478,13 +659,17 @@ impl HttpPool {
         }
         let partial = partial_path(dest);
         let mut last_error = LauncherError::Message("download did not start".into());
-        for candidate in with_demoted_mirror(usable_candidates(alternate_urls(url, &[]))) {
+        let (ordered, _best) =
+            with_best_route(with_demoted_mirror(usable_candidates(alternate_urls(url, &[]))));
+        for candidate in ordered {
             for attempt in 1..=MAX_ATTEMPTS {
+                let started = Instant::now();
                 match self.download_once(&candidate, &partial, expected).await {
                     Ok(()) => {
                         tokio::fs::rename(&partial, dest)
                             .await
                             .map_err(|err| crate::error::io_at(dest, err))?;
+                        remember_best_route(&candidate, started.elapsed().as_millis() as u64);
                         return Ok(());
                     }
                     Err(err) if err.is_retryable() && attempt < MAX_ATTEMPTS => {
@@ -573,21 +758,19 @@ impl HttpPool {
         url: &str,
         extra_headers: &[(&str, &str)],
     ) -> Result<reqwest::Response, LauncherError> {
-        let hop_count = 1 + self.alts.len();
-        if hop_count <= 1 {
-            return dispatch_get(&self.client, url, extra_headers).await;
+        let clients = self.clients();
+        if clients.len() <= 1 {
+            return dispatch_get(&clients[0], url, extra_headers).await;
         }
         let headers: Vec<(String, String)> = extra_headers
             .iter()
             .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
             .collect();
         let mut pending = FuturesUnordered::new();
-        for index in 0..hop_count {
-            let http = self.clone();
+        for client in clients {
             let url = url.to_string();
             let headers = headers.clone();
             pending.push(async move {
-                let client = http.clients().nth(index).expect("http hop").clone();
                 let refs: Vec<(&str, &str)> = headers
                     .iter()
                     .map(|(name, value)| (name.as_str(), value.as_str()))
@@ -596,32 +779,41 @@ impl HttpPool {
             });
         }
         let mut last = None;
+        let mut fallback_response = None;
         while let Some(item) = pending.next().await {
             match item {
-                Ok(response) => return Ok(response),
-                Err(err) if err.should_try_mirror() => last = Some(err),
-                Err(err) => return Err(err),
+                Ok(response) => {
+                    if response.status().is_success() {
+                        return Ok(response);
+                    }
+                    // A blocked hop may answer quickly with 403/451 while another hop
+                    // still reaches the host; keep the HTTP response as a fallback only.
+                    if fallback_response.is_none() {
+                        fallback_response = Some(response);
+                    }
+                }
+                Err(err) => last = Some(err),
             }
+        }
+        if let Some(response) = fallback_response {
+            return Ok(response);
         }
         Err(last.unwrap_or_else(|| LauncherError::Message(format!("request failed: {url}"))))
     }
 
     async fn get_url(&self, url: &str) -> Result<reqwest::Response, LauncherError> {
-        let hop_count = 1 + self.alts.len();
-        if hop_count <= 1 {
-            return self
-                .client
+        let clients = self.clients();
+        if clients.len() <= 1 {
+            return clients[0]
                 .get(url)
                 .send()
                 .await
                 .map_err(|source| network_err(url, source));
         }
         let mut pending = FuturesUnordered::new();
-        for index in 0..hop_count {
-            let http = self.clone();
+        for client in clients {
             let url = url.to_string();
             pending.push(async move {
-                let client = http.clients().nth(index).expect("http hop").clone();
                 client
                     .get(&url)
                     .send()
@@ -630,11 +822,22 @@ impl HttpPool {
             });
         }
         let mut last = None;
+        let mut fallback_response = None;
         while let Some(item) = pending.next().await {
             match item {
-                Ok(response) => return Ok(response),
+                Ok(response) => {
+                    if response.status().is_success() {
+                        return Ok(response);
+                    }
+                    if fallback_response.is_none() {
+                        fallback_response = Some(response);
+                    }
+                }
                 Err(err) => last = Some(err),
             }
+        }
+        if let Some(response) = fallback_response {
+            return Ok(response);
         }
         Err(last.unwrap_or_else(|| LauncherError::Message(format!("request failed: {url}"))))
     }
@@ -668,17 +871,15 @@ impl HttpPool {
         body: PostBody,
         allow_error_body: bool,
     ) -> Result<serde_json::Value, LauncherError> {
-        let hop_count = 1 + self.alts.len();
-        if hop_count <= 1 {
-            return dispatch_post(&self.client, url, &body, allow_error_body).await;
+        let clients = self.clients();
+        if clients.len() <= 1 {
+            return dispatch_post(&clients[0], url, &body, allow_error_body).await;
         }
         let mut pending = FuturesUnordered::new();
-        for index in 0..hop_count {
-            let http = self.clone();
+        for client in clients {
             let url = url.to_string();
             let body = body.clone();
             pending.push(async move {
-                let client = http.clients().nth(index).expect("http hop").clone();
                 dispatch_post(&client, &url, &body, allow_error_body).await
             });
         }
@@ -822,6 +1023,13 @@ async fn dispatch_get(
 fn attempt_timeout(url: &str) -> Duration {
     if url.contains("/launcher/dl?") {
         Duration::from_secs(20)
+    } else if url.contains("maven-metadata")
+        || url.contains("maven.neoforged.net")
+        || url.contains("maven.minecraftforge.net")
+        || url.contains("files.minecraftforge.net")
+        || url.contains("bmclapi2.bangbang93.com/maven")
+    {
+        Duration::from_secs(35)
     } else {
         API_ATTEMPT_TIMEOUT
     }
@@ -955,10 +1163,8 @@ fn discover_proxy_urls() -> Vec<String> {
     urls
 }
 
-fn read_settings_proxy() -> Option<String> {
-    let root = dirs::data_local_dir()?.join("WinModing");
-    let path = root.join("winmoding.settings.json");
-    let body = std::fs::read_to_string(path).ok()?;
+fn settings_proxy_in(root: &Path) -> Option<String> {
+    let body = std::fs::read_to_string(root.join("winmoding.settings.json")).ok()?;
     let value: serde_json::Value = serde_json::from_str(&body).ok()?;
     let raw = value
         .get("networkProxy")
@@ -969,6 +1175,31 @@ fn read_settings_proxy() -> Option<String> {
         return None;
     }
     Some(normalize_proxy_url(raw))
+}
+
+fn settings_custom_dir_in(root: &Path) -> Option<PathBuf> {
+    let body = std::fs::read_to_string(root.join("winmoding.settings.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&body).ok()?;
+    value
+        .get("customDir")
+        .or_else(|| value.get("custom_dir"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+fn read_settings_proxy() -> Option<String> {
+    let default_root = dirs::data_local_dir()?.join("WinModing");
+    let custom_root = settings_custom_dir_in(&default_root);
+    if let Some(root) = custom_root.as_deref() {
+        if root != default_root.as_path() {
+            if let Some(proxy) = settings_proxy_in(root) {
+                return Some(proxy);
+            }
+        }
+    }
+    settings_proxy_in(&default_root)
 }
 
 fn prefer_socks5h(url: &str) -> String {
@@ -1084,27 +1315,30 @@ fn normalize_proxy_url(value: &str) -> String {
 }
 
 const MODRINTH_API_PREFIXES: &[&str] = &[
-    // RF: official api.modrinth.com often resets TLS — try relay first.
+    // RF relays: Millida .net and .trade, then official Modrinth and mirrors.
+    // (staging-api is not a mirror of production data, so it is intentionally excluded.)
     MILLIDA_MR,
-    "https://mod.mcimirror.top/modrinth",
+    "https://api.millida.trade/v2/launcher/mr",
     "https://api.modrinth.com",
-    "https://staging-api.modrinth.com",
-    "https://modrinth-mirror.sk1er.club",
-    "https://mirror.modrinth.com",
+    "https://mod.mcimirror.top/modrinth",
     "https://modrinth.mirror.sustech.edu.cn",
     "https://modrinth.mirror.sjtu.edu.cn",
-    "https://mirror.github.com/modrinth", // GitHub mirror for China
+    "https://modrinth-mirror.sk1er.club",
+    "https://mirror.modrinth.com",
 ];
 
+// Host/base prefixes; the original path (`/v1/mods/...`) is appended to each,
+// so Millida receives `/v2/launcher/cf/v1/mods/...` (the only relayed layout).
 const CURSEFORGE_API_PREFIXES: &[&str] = &[
     MILLIDA_CF,
-    "https://api.curse.tools/v1",
-    "https://api.curseforge.com/v1",
-    "https://cfproxy.fly.dev/v1",
-    "https://mod.mcimirror.top/curseforge/v1",
+    "https://api.millida.trade/v2/launcher/cf",
+    "https://api.curse.tools",
+    "https://api.curseforge.com",
+    "https://cfproxy.fly.dev",
+    "https://mod.mcimirror.top/curseforge",
     // Additional RF-friendly mirrors
-    "https://curseforge.mirrors.sustech.edu.cn/api/v1",
-    "https://cf.mirrors.sjtug.sjtu.edu.cn/v1",
+    "https://curseforge.mirrors.sustech.edu.cn/api",
+    "https://cf.mirrors.sjtug.sjtu.edu.cn",
 ];
 
 const MODRINTH_CDN_PREFIXES: &[&str] =
@@ -1145,10 +1379,27 @@ const MILLIDA_FILE_HOSTS: &[&str] = &[
     "maven.mcbbs.net",
 ];
 
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+struct BestRoute {
+    /// Base URL of the winning mirror (e.g. `https://api.millida.trade/v2/launcher/mr`).
+    #[serde(default)]
+    base: String,
+    #[serde(default)]
+    host: String,
+    /// Last successful response time in milliseconds.
+    #[serde(default)]
+    ms: u64,
+    #[serde(default)]
+    updated: u64,
+}
+
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct NetMemory {
     #[serde(default)]
     sticky: HashMap<String, String>,
+    /// Persisted "best mirror" per host family: always tried first on the next launch.
+    #[serde(default)]
+    best: HashMap<String, BestRoute>,
     #[serde(default)]
     skip_until: HashMap<String, u64>,
 }
@@ -1200,10 +1451,9 @@ fn is_millida_proxy_url(url: &str) -> bool {
 
 fn millida_inner_url(url: &str) -> Option<String> {
     let parsed = reqwest::Url::parse(url).ok()?;
-    if !parsed
-        .host_str()
-        .is_some_and(|host| host.eq_ignore_ascii_case("api.millida.net"))
-    {
+    if !parsed.host_str().is_some_and(|host| {
+        host.eq_ignore_ascii_case("api.millida.net") || host.eq_ignore_ascii_case("api.millida.trade")
+    }) {
         return None;
     }
     if !parsed.path().starts_with("/v2/launcher/dl") {
@@ -1215,15 +1465,19 @@ fn millida_inner_url(url: &str) -> Option<String> {
         .map(|(_, value)| value.into_owned())
 }
 
-fn millida_file_proxy(url: &str) -> Option<String> {
+fn millida_file_proxies(url: &str) -> Vec<String> {
     if is_millida_proxy_url(url) {
-        return None;
+        return Vec::new();
     }
-    let parsed = reqwest::Url::parse(url).ok()?;
+    let Some(parsed) = reqwest::Url::parse(url).ok() else {
+        return Vec::new();
+    };
     if parsed.scheme() != "https" {
-        return None;
+        return Vec::new();
     }
-    let host = parsed.host_str()?.to_ascii_lowercase();
+    let Some(host) = parsed.host_str().map(|value| value.to_ascii_lowercase()) else {
+        return Vec::new();
+    };
     let allowed = MILLIDA_FILE_HOSTS.iter().any(|item| *item == host)
         || (host == "github.com" && parsed.path().starts_with("/adoptium/"))
         || (host == "objects.githubusercontent.com")
@@ -1232,12 +1486,50 @@ fn millida_file_proxy(url: &str) -> Option<String> {
         || (host == "api.github.com")
         || (host == "raw.githubusercontent.com");
     if !allowed {
-        return None;
+        return Vec::new();
     }
-    Some(format!(
-        "{MILLIDA_API}/launcher/dl?url={}",
-        urlencoding::encode(url)
-    ))
+    let encoded = urlencoding::encode(url);
+    MILLIDA_APIS
+        .iter()
+        .map(|api| format!("{api}/launcher/dl?url={encoded}"))
+        .collect()
+}
+
+/// Mirror base URL used to match a candidate against the persisted best route.
+fn route_base(url: &str) -> String {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return url.to_string();
+    };
+    let host = parsed.host_str().unwrap_or("");
+    let mut base = format!("{}://{}", parsed.scheme(), host);
+    let path = parsed.path();
+    for prefix in [
+        "/v2/launcher/mr",
+        "/v2/launcher/cf",
+        "/v2/launcher/dl",
+        "/modrinth",
+        "/curseforge",
+    ] {
+        if path == prefix
+            || path
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with('/'))
+        {
+            base.push_str(prefix);
+            break;
+        }
+    }
+    base
+}
+
+fn candidate_matches_base(candidate: &str, base: &str) -> bool {
+    if base.is_empty() {
+        return false;
+    }
+    candidate == base
+        || candidate
+            .strip_prefix(base)
+            .is_some_and(|rest| rest.starts_with('/') || rest.starts_with('?'))
 }
 
 fn host_family(url: &str) -> &'static str {
@@ -1246,12 +1538,14 @@ fn host_family(url: &str) -> &'static str {
     if url.contains("cdn.modrinth") || url.contains("cdn-alt.modrinth") {
         "modrinth-cdn"
     } else if url.contains("millida.net/v2/launcher/mr")
+        || url.contains("millida.trade/v2/launcher/mr")
         || url.contains("api.modrinth.com")
         || url.contains("staging-api.modrinth.com")
         || url.contains("mcimirror.top/modrinth")
     {
         "modrinth-api"
     } else if url.contains("millida.net/v2/launcher/cf")
+        || url.contains("millida.trade/v2/launcher/cf")
         || url.contains("curseforge.com")
         || url.contains("curse.tools")
         || url.contains("cfproxy.fly.dev")
@@ -1289,7 +1583,11 @@ fn catalog_uses_millida() -> bool {
         memory
             .sticky
             .values()
-            .any(|host| host.contains("millida.net"))
+            .any(|host| host.contains("millida.net") || host.contains("millida.trade"))
+            || memory
+                .best
+                .values()
+                .any(|route| route.host.contains("millida.net") || route.host.contains("millida.trade"))
     })
 }
 
@@ -1315,54 +1613,83 @@ fn with_demoted_mirror(mut candidates: Vec<String>) -> Vec<String> {
     candidates
 }
 
-fn remember_sticky_host(url: &str) {
-    if let Ok(parsed) = reqwest::Url::parse(url) {
-        if let Some(host) = parsed.host_str() {
-            if let Ok(mut memory) = net_memory().lock() {
-                memory
-                    .sticky
-                    .insert(host_family(url).into(), host.to_string());
-                memory.skip_until.remove(host);
-                save_net_memory(&memory);
-            }
-        }
+/// Remember a mirror that just answered successfully: its base URL, host and
+/// latency are persisted to `net-routes.json` so the next request (even after
+/// a launcher restart) tries it first.
+fn remember_best_route(url: &str, ms: u64) {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return;
+    };
+    let Some(host) = parsed.host_str().map(str::to_string) else {
+        return;
+    };
+    if let Ok(mut memory) = net_memory().lock() {
+        let family = host_family(url).to_string();
+        memory.best.insert(
+            family.clone(),
+            BestRoute {
+                base: route_base(url),
+                host: host.clone(),
+                ms,
+                updated: unix_now(),
+            },
+        );
+        memory.sticky.insert(family, host.clone());
+        memory.skip_until.remove(&host);
+        save_net_memory(&memory);
     }
 }
 
-fn clear_sticky_host(url: &str) {
+fn clear_best_route(url: &str) {
     let family = host_family(url);
     if let Ok(mut memory) = net_memory().lock() {
+        memory.best.remove(family);
         memory.sticky.remove(family);
         save_net_memory(&memory);
     }
 }
 
-fn with_sticky_host(mut candidates: Vec<String>) -> Vec<String> {
+fn best_route_for(url: &str) -> Option<BestRoute> {
+    let family = host_family(url);
+    let memory = net_memory().lock().ok()?;
+    if let Some(route) = memory.best.get(family) {
+        if !route.base.is_empty() {
+            return Some(route.clone());
+        }
+    }
+    // Legacy `sticky` (host-only) from older versions.
+    memory.sticky.get(family).map(|host| BestRoute {
+        base: format!("https://{host}"),
+        host: host.clone(),
+        ms: 0,
+        updated: 0,
+    })
+}
+
+fn best_probe_timeout(route: &BestRoute) -> Duration {
+    if route.ms == 0 {
+        Duration::from_secs(3)
+    } else {
+        Duration::from_millis(route.ms.saturating_mul(4).clamp(1200, 5000))
+    }
+}
+
+fn with_best_route(mut candidates: Vec<String>) -> (Vec<String>, Option<BestRoute>) {
     let Some(first) = candidates.first() else {
-        return candidates;
+        return (candidates, None);
     };
-    let family = host_family(first);
-    let preferred = net_memory()
-        .lock()
-        .ok()
-        .and_then(|memory| memory.sticky.get(family).cloned());
-    let Some(host) = preferred else {
-        return candidates;
+    let Some(route) = best_route_for(first) else {
+        return (candidates, None);
     };
-    if let Some(index) = candidates.iter().position(|item| {
-        reqwest::Url::parse(item)
-            .ok()
-            .and_then(|parsed| {
-                parsed
-                    .host_str()
-                    .map(|value| value.eq_ignore_ascii_case(&host))
-            })
-            .unwrap_or(false)
-    }) {
+    if let Some(index) = candidates
+        .iter()
+        .position(|item| candidate_matches_base(item, &route.base))
+    {
         let winner = candidates.remove(index);
         candidates.insert(0, winner);
+        return (candidates, Some(route));
     }
-    candidates
+    (candidates, None)
 }
 
 fn is_skipped_host(url: &str) -> bool {
@@ -1408,9 +1735,13 @@ fn usable_candidates(candidates: Vec<String>) -> Vec<String> {
 }
 
 fn expand_from_prefixes(url: &str, prefixes: &[&str], extras: &[String]) -> Option<Vec<String>> {
-    let rest = prefixes
+    // Find the longest matching prefix so versioned bases (e.g. `.../v2`) are not
+    // stripped when a shorter host-only prefix also exists in the list.
+    let prefix = prefixes
         .iter()
-        .find_map(|prefix| url.strip_prefix(*prefix))?;
+        .filter(|prefix| url.starts_with(**prefix))
+        .max_by_key(|prefix| prefix.len())?;
+    let rest = url.strip_prefix(*prefix)?;
     let mut out = Vec::new();
     for prefix in extras
         .iter()
@@ -1487,7 +1818,7 @@ fn alternate_urls(url: &str, extra_headers: &[(&str, &str)]) -> Vec<String> {
     }
     let mut out = vec![url.clone()];
     if let Some(mut expanded) = expand_from_prefixes(&url, MODRINTH_CDN_PREFIXES, &[]) {
-        if let Some(proxied) = millida_file_proxy(&url) {
+        for proxied in millida_file_proxies(&url) {
             push_unique(&mut expanded, proxied);
         }
         return expanded;
@@ -1523,8 +1854,8 @@ fn alternate_urls(url: &str, extra_headers: &[(&str, &str)]) -> Vec<String> {
         );
     }
     if url.contains("github.com") || url.contains("githubusercontent.com") {
-        // Millida relay first — RU-native, no rate limit, no third-party mirror flakiness.
-        if let Some(proxied) = millida_file_proxy(&url) {
+        // Millida relays first — RU-native, no rate limit, no third-party mirror flakiness.
+        for proxied in millida_file_proxies(&url) {
             push_unique(&mut out, proxied);
         }
         push_unique(&mut out, format!("https://ghfast.top/{url}"));
@@ -1555,8 +1886,30 @@ fn alternate_urls(url: &str, extra_headers: &[(&str, &str)]) -> Vec<String> {
             );
         }
     }
-    if let Some(proxied) = millida_file_proxy(&url) {
+    for proxied in millida_file_proxies(&url) {
         push_unique(&mut out, proxied);
+    }
+    if let Some(rest) = url.strip_prefix("https://libraries.minecraft.net/") {
+        push_unique(
+            &mut out,
+            format!("https://bmclapi2.bangbang93.com/maven/{rest}"),
+        );
+    }
+    // Forge/NeoForge Maven and metadata mirrors (BMCLAPI + NeoForge mirror).
+    if let Some(rest) = url.strip_prefix("https://maven.minecraftforge.net/") {
+        push_unique(&mut out, format!("https://bmclapi2.bangbang93.com/maven/{rest}"));
+        push_unique(&mut out, format!("https://maven.minecraftforge.net/{rest}"));
+    }
+    if let Some(rest) = url.strip_prefix("https://files.minecraftforge.net/maven/") {
+        push_unique(&mut out, format!("https://bmclapi2.bangbang93.com/maven/{rest}"));
+        push_unique(&mut out, format!("https://files.minecraftforge.net/net/minecraftforge/forge/{rest}"));
+    }
+    if let Some(rest) = url.strip_prefix("https://files.minecraftforge.net/net/minecraftforge/forge/") {
+        push_unique(&mut out, format!("https://bmclapi2.bangbang93.com/maven/net/minecraftforge/forge/{rest}"));
+    }
+    if let Some(rest) = url.strip_prefix("https://maven.neoforged.net/releases/") {
+        push_unique(&mut out, format!("https://bmclapi2.bangbang93.com/maven/{rest}"));
+        push_unique(&mut out, format!("https://mirror.neoforged.net/releases/{rest}"));
     }
     out
 }
@@ -1641,9 +1994,10 @@ mod tests {
     fn curseforge_without_key_tries_public_proxy_first() {
         let url = "https://api.curseforge.com/v1/mods/search?gameId=432";
         let order = alternate_urls(url, &[]);
-        assert!(
-            order[0].starts_with("https://api.millida.net/v2/launcher/cf/"),
-            "RF CurseForge relay is first when no local API key"
+        assert_eq!(
+            order[0],
+            "https://api.millida.net/v2/launcher/cf/v1/mods/search?gameId=432",
+            "RF CurseForge relay must receive the relayed /v1 path"
         );
         assert!(order
             .iter()
@@ -1671,14 +2025,44 @@ mod tests {
     fn modrinth_picks_official_and_mirrors() {
         let url = "https://api.modrinth.com/v2/search?query=sodium";
         let order = alternate_urls(url, &[]);
-        assert!(order[0].starts_with("https://api.millida.net/v2/launcher/mr/"));
+        assert_eq!(
+            order[0],
+            "https://api.millida.net/v2/launcher/mr/v2/search?query=sodium"
+        );
         assert!(order.iter().any(|item| item.starts_with(url)));
-        assert!(order
+        assert!(order.iter().any(|item| item.starts_with(
+            "https://api.millida.trade/v2/launcher/mr/v2/search?query=sodium"
+        )));
+        assert!(!order
             .iter()
             .any(|item| item.contains("staging-api.modrinth.com")));
         assert!(order
             .iter()
             .any(|item| item.contains("mod.mcimirror.top/modrinth/v2/search")));
+    }
+
+    #[test]
+    fn best_route_matches_base_prefix() {
+        assert_eq!(
+            route_base("https://api.millida.trade/v2/launcher/mr/v2/search?query=x"),
+            "https://api.millida.trade/v2/launcher/mr"
+        );
+        assert_eq!(
+            route_base("https://api.millida.net/v2/launcher/dl?url=https%3A%2F%2Fcdn.modrinth.com%2Fa.webp"),
+            "https://api.millida.net/v2/launcher/dl"
+        );
+        assert_eq!(
+            route_base("https://cdn.modrinth.com/data/x/icon.webp"),
+            "https://cdn.modrinth.com"
+        );
+        assert!(candidate_matches_base(
+            "https://api.millida.trade/v2/launcher/mr/v2/project/A",
+            "https://api.millida.trade/v2/launcher/mr"
+        ));
+        assert!(!candidate_matches_base(
+            "https://api.millida.trade/v2/launcher/cf/v1/mods",
+            "https://api.millida.trade/v2/launcher/mr"
+        ));
     }
 
     #[test]
@@ -1689,6 +2073,9 @@ mod tests {
         assert!(order
             .iter()
             .any(|item| item.starts_with("https://api.millida.net/v2/launcher/dl?url=")));
+        assert!(order
+            .iter()
+            .any(|item| item.starts_with("https://api.millida.trade/v2/launcher/dl?url=")));
         let session = "https://sessionserver.mojang.com/session/minecraft/profile/x";
         assert_eq!(alternate_urls(session, &[]), vec![session.to_string()]);
         let evil = "https://evil.example/cdn.modrinth.com/x.jar";

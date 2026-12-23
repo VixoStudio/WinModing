@@ -15,11 +15,23 @@ use crate::state::AppState;
 
 mod accounts;
 mod catalog;
+mod gallery;
+mod import;
 mod native_clients;
 mod servers;
 mod settings;
 mod skins;
 mod system;
+pub use gallery::{
+    __cmd__delete_screenshot, __cmd__list_screenshots, __tauri_command_name_delete_screenshot,
+    __tauri_command_name_list_screenshots, delete_screenshot, list_screenshots,
+};
+pub use import::{
+    __cmd__import_default_launcher_path, __cmd__import_instance_from_launcher,
+    __cmd__import_list_instances, __tauri_command_name_import_default_launcher_path,
+    __tauri_command_name_import_instance_from_launcher, __tauri_command_name_import_list_instances,
+    import_default_launcher_path, import_instance_from_launcher, import_list_instances,
+};
 pub use accounts::{
     __cmd__list_accounts, __cmd__login_ely, __cmd__login_msa, __cmd__login_offline,
     __cmd__remove_account, __tauri_command_name_list_accounts, __tauri_command_name_login_ely,
@@ -28,14 +40,21 @@ pub use accounts::{
     remove_account,
 };
 pub use catalog::{
-    __cmd__catalog_get_json, __cmd__get_catalog_project, __cmd__get_catalog_version,
-    __cmd__list_project_versions, __cmd__list_saved_catalog, __cmd__open_downloads_folder,
-    __cmd__save_catalog_download, __cmd__search_catalog, __tauri_command_name_catalog_get_json,
+    __cmd__catalog_get_json, __cmd__export_modpack, __cmd__get_catalog_project,
+    __cmd__get_catalog_version, __cmd__install_modpack, __cmd__install_modpack_file,
+    __cmd__list_pack_export_candidates, __cmd__list_project_versions,
+    __cmd__list_saved_catalog, __cmd__open_downloads_folder, __cmd__purge_cache,
+    __cmd__save_catalog_download, __cmd__search_catalog,
+    __tauri_command_name_catalog_get_json, __tauri_command_name_export_modpack,
     __tauri_command_name_get_catalog_project, __tauri_command_name_get_catalog_version,
+    __tauri_command_name_install_modpack, __tauri_command_name_install_modpack_file,
+    __tauri_command_name_list_pack_export_candidates,
     __tauri_command_name_list_project_versions, __tauri_command_name_list_saved_catalog,
-    __tauri_command_name_open_downloads_folder, __tauri_command_name_save_catalog_download,
-    __tauri_command_name_search_catalog, catalog_get_json, get_catalog_project,
-    get_catalog_version, list_project_versions, list_saved_catalog, open_downloads_folder,
+    __tauri_command_name_open_downloads_folder, __tauri_command_name_purge_cache,
+    __tauri_command_name_save_catalog_download, __tauri_command_name_search_catalog,
+    catalog_get_json, export_modpack, get_catalog_project, get_catalog_version,
+    install_modpack, install_modpack_file, list_pack_export_candidates,
+    list_project_versions, list_saved_catalog, open_downloads_folder, purge_cache,
     save_catalog_download, search_catalog,
 };
 pub use native_clients::*;
@@ -55,16 +74,21 @@ pub use settings::{
     curseforge_key_set, discord_set_idle, get_launcher_settings, get_max_memory, is_dev,
     microsoft_client_id_set, pick_path, save_curseforge_key, save_microsoft_client_id,
     set_launcher_settings, should_disable_mouseover, show_window,
+    __cmd__wm_cloud_get, __cmd__wm_cloud_put, __tauri_command_name_wm_cloud_get,
+    __tauri_command_name_wm_cloud_put, wm_cloud_get, wm_cloud_put,
 };
 pub use skins::{
-    __cmd__delete_skin, __cmd__fetch_skin_url, __cmd__list_skins, __cmd__ms_apply_skin,
-    __cmd__ms_reset_skin, __cmd__ms_set_cape, __cmd__ms_skin_profile, __cmd__save_skin,
-    __cmd__set_skin_slim, __tauri_command_name_delete_skin, __tauri_command_name_fetch_skin_url,
-    __tauri_command_name_list_skins, __tauri_command_name_ms_apply_skin,
-    __tauri_command_name_ms_reset_skin, __tauri_command_name_ms_set_cape,
-    __tauri_command_name_ms_skin_profile, __tauri_command_name_save_skin,
-    __tauri_command_name_set_skin_slim, delete_skin, fetch_skin_url, list_skins, ms_apply_skin,
-    ms_reset_skin, ms_set_cape, ms_skin_profile, save_skin, set_skin_slim,
+    __cmd__delete_skin, __cmd__fetch_player_skin, __cmd__fetch_skin_url, __cmd__list_skins,
+    __cmd__ms_apply_skin, __cmd__ms_reset_skin, __cmd__ms_set_cape, __cmd__ms_skin_profile,
+    __cmd__save_skin, __cmd__save_skin_png, __cmd__set_skin_slim,
+    __tauri_command_name_delete_skin, __tauri_command_name_fetch_player_skin,
+    __tauri_command_name_fetch_skin_url, __tauri_command_name_list_skins,
+    __tauri_command_name_ms_apply_skin, __tauri_command_name_ms_reset_skin,
+    __tauri_command_name_ms_set_cape, __tauri_command_name_ms_skin_profile,
+    __tauri_command_name_save_skin, __tauri_command_name_save_skin_png,
+    __tauri_command_name_set_skin_slim, delete_skin, fetch_player_skin, fetch_skin_url,
+    list_skins, ms_apply_skin, ms_reset_skin, ms_set_cape, ms_skin_profile, save_skin,
+    save_skin_png, set_skin_slim,
 };
 pub use system::{
     __cmd__drag_window, __cmd__install_launcher_update, __cmd__list_icon_gallery,
@@ -77,7 +101,28 @@ pub use system::{
     __tauri_command_name_proxy_media, __tauri_command_name_read_image_data_url,
     __tauri_command_name_server_status, drag_window, install_launcher_update, list_icon_gallery,
     list_recommended_servers, open_external, player_face, player_face_remember, proxy_media,
-    read_image_data_url, server_status,
+    read_image_data_url, server_status, __cmd__wm_window_close, __cmd__wm_window_is_maximized,
+    __cmd__wm_window_maximize_toggle, __cmd__wm_window_minimize,
+    __tauri_command_name_wm_window_close, __tauri_command_name_wm_window_is_maximized,
+    __tauri_command_name_wm_window_maximize_toggle, __tauri_command_name_wm_window_minimize,
+    wm_window_close, wm_window_is_maximized, wm_window_maximize_toggle, wm_window_minimize,
+    __cmd__wm_instance_size, __cmd__wm_list_dir, __cmd__wm_loader_choices,
+    __cmd__wm_read_text_file, __cmd__wm_write_instance_file, __cmd__wm_write_text_file,
+    __cmd__wm_create_dir, __cmd__wm_rename, __cmd__wm_remove, __cmd__wm_write_binary_file,
+    __cmd__wm_copy_dir, __cmd__wm_instance_worlds, __cmd__wm_overview,
+    __cmd__wm_browse, __cmd__wm_read_file_chunk, __cmd__wm_import_world,
+    __tauri_command_name_wm_instance_size, __tauri_command_name_wm_list_dir,
+    __tauri_command_name_wm_loader_choices, __tauri_command_name_wm_read_text_file,
+    __tauri_command_name_wm_write_instance_file, __tauri_command_name_wm_write_text_file,
+    __tauri_command_name_wm_create_dir, __tauri_command_name_wm_rename,
+    __tauri_command_name_wm_remove, __tauri_command_name_wm_write_binary_file,
+    __tauri_command_name_wm_copy_dir, __tauri_command_name_wm_instance_worlds,
+    __tauri_command_name_wm_overview, __tauri_command_name_wm_browse,
+    __tauri_command_name_wm_read_file_chunk, __tauri_command_name_wm_import_world,
+    wm_instance_size, wm_list_dir, wm_loader_choices, wm_read_text_file,
+    wm_write_instance_file, wm_write_text_file, wm_copy_dir, wm_create_dir,
+    wm_instance_worlds, wm_overview, wm_remove, wm_rename, wm_write_binary_file,
+    wm_browse, wm_read_file_chunk, wm_import_world,
 };
 
 fn json_u64(value: &serde_json::Value) -> Option<u64> {
@@ -172,16 +217,17 @@ fn build_instance_record(request: &CreateInstanceRequest) -> Result<InstanceReco
             reason: "generated id was rejected".into(),
         });
     }
+    let loader = match request.loader.trim().to_ascii_lowercase().as_str() {
+        "pomme" => LoaderKind::Pomme,
+        "horizon" => LoaderKind::Horizon,
+        "win" => LoaderKind::Win,
+        other => LoaderKind::parse(other),
+    };
     Ok(InstanceRecord {
         id,
         name: name.to_string(),
         game_version: request.game_version.trim().to_string(),
-        loader: match request.loader.trim().to_ascii_lowercase().as_str() {
-            "pomme" => LoaderKind::Pomme,
-            "horizon" => LoaderKind::Horizon,
-            "win" => LoaderKind::Win,
-            other => LoaderKind::parse(other),
-        },
+        loader,
         loader_version: request.loader_version.clone(),
         java_major: request.java_major,
         created_unix: std::time::SystemTime::now()
@@ -272,6 +318,15 @@ pub async fn create_instance_and_install(
     state: State<'_, AppState>,
     request: CreateInstanceRequest,
 ) -> Result<InstanceRecord, LauncherError> {
+    create_and_install_impl(app, &state, request).await
+}
+
+/// Shared core used by `create_instance_and_install` and modpack installation.
+pub(crate) async fn create_and_install_impl(
+    app: AppHandle,
+    state: &AppState,
+    request: CreateInstanceRequest,
+) -> Result<InstanceRecord, LauncherError> {
     let mut record = build_instance_record(&request)?;
     let dir = state.paths.instance_dir(&record.id);
     ensure_instance_layout(&dir)?;
@@ -279,7 +334,6 @@ pub async fn create_instance_and_install(
     apply_create_icon(&http, &dir, request.icon_path.as_deref()).await;
     let paths = state.paths.clone();
     let cache = state.cache.clone();
-    drop(state);
     cache.insert_instance(record.clone()).await?;
     let _ = app.emit(
         "profile",
@@ -333,7 +387,10 @@ pub async fn create_instance_and_install(
         )
         .await?;
 
-    if matches!(record.loader, LoaderKind::Fabric | LoaderKind::Quilt) {
+    if matches!(
+        record.loader,
+        LoaderKind::Fabric | LoaderKind::Quilt | LoaderKind::Forge | LoaderKind::NeoForge
+    ) {
         let resolved = launch::resolve_loader_version(
             &http,
             &record.game_version,
@@ -346,6 +403,7 @@ pub async fn create_instance_and_install(
         let document = launch::resolve_document(
             &http,
             &paths,
+            &paths.instance_dir(&record.id),
             &record.game_version,
             record.loader,
             Some(&resolved),
@@ -497,8 +555,10 @@ pub async fn delete_instance(state: State<'_, AppState>, id: String) -> Result<(
         });
     }
     let cache = state.cache.clone();
+    let games = state.games.clone();
     let dir = state.paths.instance_dir(&id);
     drop(state);
+    let _ = games.stop(&id).await;
     cache.delete_instance(&id).await?;
     if dir.exists() {
         tokio::fs::remove_dir_all(&dir)
@@ -575,6 +635,14 @@ pub async fn install_game(
     Ok(report)
 }
 
+/// Sync the currently selected launcher account with Discord Rich Presence
+/// (`Аккаунт: <username>` line). Called by the account switcher UI.
+#[tauri::command]
+pub fn discord_set_account(account: Option<String>) -> Result<(), LauncherError> {
+    crate::discord::set_account(account);
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn launch_game(
     app: AppHandle,
@@ -583,7 +651,15 @@ pub async fn launch_game(
     account_id: String,
     xmx_mb: Option<u64>,
     server: Option<String>,
+    world: Option<String>,
 ) -> Result<LaunchReceipt, LauncherError> {
+    // Checked before anything touches the profile folder (`read_options`).
+    if !instance_id_is_safe(&instance_id) {
+        return Err(LauncherError::Instance {
+            id: instance_id,
+            reason: "unsafe instance id".into(),
+        });
+    }
     let cache = state.cache.clone();
     let paths = state.paths.clone();
     let games = state.games.clone();
@@ -614,6 +690,40 @@ pub async fn launch_game(
             log::warn!("Microsoft token refresh failed: {err}");
             return Err(err);
         }
+    };
+    // Official launcher passes the Xbox user id (`--xuid`). Older stored accounts
+    // may not have it yet: one refresh fills it in (failures never block launch).
+    let account = if account.kind == "microsoft"
+        && account
+            .xuid
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+    {
+        if let Some(refresh) = account
+            .refresh_token
+            .clone()
+            .filter(|value| !value.is_empty())
+        {
+            match crate::auth::refresh_microsoft(&http, &refresh).await {
+                Ok(mut enriched) => {
+                    enriched.id = account.id.clone();
+                    // Refresh tokens rotate on use: always save the new session,
+                    // even if XSTS did not include an xuid for this account.
+                    let _ = cache.upsert_account(enriched.clone()).await;
+                    enriched
+                }
+                Err(err) => {
+                    log::warn!("could not refresh Microsoft account for xuid: {err}");
+                    account
+                }
+            }
+        } else {
+            account
+        }
+    } else {
+        account
     };
     // Hard check: Microsoft launch must carry a real Minecraft services JWT (not a UI stub).
     if account.kind == "microsoft"
@@ -650,6 +760,7 @@ pub async fn launch_game(
         &account,
         heap,
         server,
+        world,
         tx,
     )
     .await?;
@@ -670,59 +781,76 @@ pub async fn launch_game(
         .flatten()
         .map(|record| record.name)
         .unwrap_or(name);
-    if settings.discord_rpc {
-        crate::discord::set_playing(&name, receipt.pid);
+    let discord_on = settings.discord_rpc;
+    let account_name = receipt.username.clone();
+    if discord_on {
+        crate::discord::set_playing(&name, &account_name, receipt.pid);
     }
     let games_watch = games.clone();
     let app_watch = app.clone();
     let id_watch = instance_id.clone();
     let paths_watch = paths.clone();
+    let launch_watch = receipt.launch_id.clone();
+    let natives_watch = launch::launch_natives_dir(&paths, &instance_id, &receipt.launch_id);
+    let name_watch = name.clone();
+    let account_watch = account_name.clone();
     tokio::spawn(async move {
         let mut ticks: u64 = 0;
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
             ticks += 1;
-            if ticks % 10 == 0 {
-                let _ = crate::content::add_play_seconds(&paths_watch.instance_dir(&id_watch), 15);
-                let _ = app_watch.emit(
-                    "profile",
-                    serde_json::json!({
-                        "uuid": id_watch,
-                        "path": id_watch,
-                        "profile_path": id_watch,
-                        "profile_path_id": id_watch,
-                        "event": "played",
-                    }),
-                );
+            let exit = games_watch.poll_exit(&id_watch, &launch_watch);
+            if exit.is_none() && !games_watch.is_tracked_launch(&id_watch, &launch_watch) {
+                // Entry vanished before its exit was observed.
+                let _ = tokio::fs::remove_dir_all(&natives_watch).await;
+                break;
             }
-            if let Some(code) = games_watch.poll_exit(&id_watch) {
-                let _ = crate::content::add_play_seconds(&paths_watch.instance_dir(&id_watch), 2);
-                let _ = app_watch.emit(
-                    "profile",
-                    serde_json::json!({
-                        "uuid": id_watch,
-                        "path": id_watch,
-                        "profile_path": id_watch,
-                        "profile_path_id": id_watch,
-                        "event": "played",
-                    }),
-                );
-                if code != 0 {
-                    let summary = crate::logs::analyze_crash(&paths_watch, &id_watch);
-                    let _ = crate::content::set_last_crash(
-                        &paths_watch.instance_dir(&id_watch),
-                        &summary,
-                    );
+            if let Some(exit) = exit {
+                let remaining = games_watch.finish_launch(&id_watch, &launch_watch);
+                let _ = tokio::fs::remove_dir_all(&natives_watch).await;
+                if remaining > 0 {
+                    // Another client of this profile is still running: hand Discord
+                    // presence over and keep the profile in the "playing" state.
+                    if discord_on {
+                        if let Some(pid) = games_watch.first_pid(&id_watch) {
+                            crate::discord::set_playing(&name_watch, &account_watch, pid);
+                        }
+                    }
+                    break;
+                }
+                let root = paths_watch.instance_dir(&id_watch);
+                if root.is_dir() {
+                    let _ = crate::content::add_play_seconds(&root, 2);
                     let _ = app_watch.emit(
-                        "process",
+                        "profile",
                         serde_json::json!({
                             "uuid": id_watch,
-                            "pid": 0,
-                            "event": "crashed",
-                            "message": summary,
+                            "path": id_watch,
+                            "profile_path": id_watch,
                             "profile_path_id": id_watch,
+                            "event": "played",
                         }),
                     );
+                    if exit.code != 0 && !exit.stopped {
+                        let summary = crate::logs::analyze_crash(&paths_watch, &id_watch);
+                        let _ = crate::content::set_last_crash(&root, &summary);
+                        let _ = app_watch.emit(
+                            "process",
+                            serde_json::json!({
+                                "uuid": id_watch,
+                                "pid": 0,
+                                "event": "crashed",
+                                "message": summary,
+                                "profile_path_id": id_watch,
+                            }),
+                        );
+                    }
+                    let hook_paths = paths_watch.clone();
+                    let hook_id = id_watch.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        crate::launch::run_post_exit_hook(&hook_paths, &hook_id);
+                    })
+                    .await;
                 }
                 let _ = app_watch.emit(
                     "process",
@@ -734,12 +862,26 @@ pub async fn launch_game(
                         "profile_path_id": id_watch,
                     }),
                 );
-                crate::discord::set_idle();
+                if discord_on && !games_watch.any_running() {
+                    crate::discord::set_launcher();
+                }
                 break;
             }
-            if !games_watch.is_tracked(&id_watch) {
-                crate::discord::set_idle();
-                break;
+            if ticks % 10 == 0 && games_watch.is_primary(&id_watch, &launch_watch) {
+                let root = paths_watch.instance_dir(&id_watch);
+                if root.is_dir() {
+                    let _ = crate::content::add_play_seconds(&root, 15);
+                    let _ = app_watch.emit(
+                        "profile",
+                        serde_json::json!({
+                            "uuid": id_watch,
+                            "path": id_watch,
+                            "profile_path": id_watch,
+                            "profile_path_id": id_watch,
+                            "event": "played",
+                        }),
+                    );
+                }
             }
         }
     });
@@ -908,11 +1050,23 @@ pub async fn add_project_from_version(
 }
 
 #[tauri::command]
-pub fn list_installed_content(
+pub async fn list_installed_content(
     state: State<'_, AppState>,
     instance_id: String,
 ) -> Result<Vec<crate::content::InstalledContent>, LauncherError> {
-    crate::content::list_installed(&state.paths, &instance_id)
+    if !instance_id_is_safe(&instance_id) {
+        return Err(LauncherError::Instance {
+            id: instance_id,
+            reason: "unsafe instance id".into(),
+        });
+    }
+    let root = state.paths.instance_dir(&instance_id);
+    drop(state);
+    // Reads every jar manifest (fabric.mod.json / mods.toml) for names and icons:
+    // a folder with hundreds of mods must not stall the UI thread.
+    tokio::task::spawn_blocking(move || crate::content::list_installed_at(&root))
+        .await
+        .map_err(|err| LauncherError::Message(err.to_string()))?
 }
 
 #[tauri::command]
@@ -984,6 +1138,9 @@ pub struct InstancePatch {
     #[serde(alias = "game_resolution")]
     pub game_resolution: Option<serde_json::Value>,
     pub hooks: Option<serde_json::Value>,
+    /// Per-profile account selection. Empty list = follow the current launcher account.
+    #[serde(alias = "account_ids")]
+    pub account_ids: Option<Vec<String>>,
 }
 
 #[tauri::command]
@@ -1126,6 +1283,25 @@ pub async fn update_instance(
             map.insert("hooks".into(), hooks);
         }
     }
+    if let Some(ids) = patch.account_ids {
+        let mut cleaned: Vec<String> = Vec::new();
+        for id in ids {
+            let id = id.trim().to_string();
+            if !id.is_empty() && !cleaned.contains(&id) {
+                cleaned.push(id);
+            }
+        }
+        if cleaned.is_empty() {
+            map.remove("accountIds");
+            map.remove("account_ids");
+        } else {
+            map.insert(
+                "accountIds".into(),
+                serde_json::to_value(cleaned).unwrap_or_default(),
+            );
+            map.remove("account_ids");
+        }
+    }
     crate::content::write_options(&root, &serde_json::Value::Object(map))?;
     Ok(record)
 }
@@ -1135,6 +1311,12 @@ pub fn instance_options(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<serde_json::Value, LauncherError> {
+    if !instance_id_is_safe(&id) {
+        return Err(LauncherError::Instance {
+            id,
+            reason: "unsafe instance id".into(),
+        });
+    }
     let root = state.paths.instance_dir(&id);
     if !root.join("icon.png").is_file() {
         let _ = crate::content::assign_random_icon(&root);
@@ -1150,6 +1332,12 @@ pub fn save_instance_options(
     id: String,
     options: serde_json::Value,
 ) -> Result<(), LauncherError> {
+    if !instance_id_is_safe(&id) {
+        return Err(LauncherError::Instance {
+            id,
+            reason: "unsafe instance id".into(),
+        });
+    }
     crate::content::write_options(&state.paths.instance_dir(&id), &options)
 }
 
@@ -1184,6 +1372,9 @@ pub fn save_instance_icon_png(
 
 #[tauri::command]
 pub fn analyze_crash(state: State<'_, AppState>, id: String) -> String {
+    if !instance_id_is_safe(&id) {
+        return String::new();
+    }
     crate::logs::analyze_crash(&state.paths, &id)
 }
 
@@ -1193,6 +1384,12 @@ pub fn add_play_seconds(
     id: String,
     seconds: u64,
 ) -> Result<(), LauncherError> {
+    if !instance_id_is_safe(&id) {
+        return Err(LauncherError::Instance {
+            id,
+            reason: "unsafe instance id".into(),
+        });
+    }
     crate::content::add_play_seconds(&state.paths.instance_dir(&id), seconds)
 }
 
@@ -1203,6 +1400,12 @@ pub fn ignore_mod_update(
     project_id: String,
     version_id: String,
 ) -> Result<(), LauncherError> {
+    if !instance_id_is_safe(&id) {
+        return Err(LauncherError::Instance {
+            id,
+            reason: "unsafe instance id".into(),
+        });
+    }
     crate::content::ignore_mod_update(&state.paths.instance_dir(&id), &project_id, &version_id)
 }
 

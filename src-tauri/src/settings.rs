@@ -22,6 +22,12 @@ pub struct LauncherSettings {
     pub game_resolution: [u32; 2],
     pub hide_on_process_start: bool,
     pub discord_rpc: bool,
+    /// In-game screenshot key written into `options.txt` (`key_key.screenshot`).
+    #[serde(default)]
+    pub screenshot_key: String,
+    /// Optional custom Discord Application ID (e.g. own app named "WinModing").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discord_client_id: Option<String>,
     pub java_paths: serde_json::Map<String, serde_json::Value>,
     pub show_both_catalogs: bool,
     /// `modrinth`, `curseforge`, or `both`.
@@ -32,6 +38,8 @@ pub struct LauncherSettings {
     pub catalog_duplicate_pref: String,
     #[serde(default)]
     pub catalog_page_size: u32,
+    #[serde(default)]
+    pub max_concurrent_downloads: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_dir: Option<String>,
     /// Optional HTTP/SOCKS proxy for Microsoft auth & downloads when RU IP is blocked.
@@ -51,11 +59,14 @@ impl Default for LauncherSettings {
             game_resolution: [1280, 720],
             hide_on_process_start: false,
             discord_rpc: true,
+            screenshot_key: "F2".into(),
+            discord_client_id: None,
             java_paths: serde_json::Map::new(),
             show_both_catalogs: false,
             catalog_source: "modrinth".into(),
             catalog_duplicate_pref: "both".into(),
             catalog_page_size: 20,
+            max_concurrent_downloads: 24,
             custom_dir: None,
             network_proxy: None,
         }
@@ -111,7 +122,34 @@ pub fn load(paths: &AppPaths) -> LauncherSettings {
         settings.catalog_page_size = 20;
         dirty = true;
     }
+    if !(1..=64).contains(&settings.max_concurrent_downloads) {
+        settings.max_concurrent_downloads = 24;
+        dirty = true;
+    }
     settings.show_both_catalogs = settings.catalog_source.eq_ignore_ascii_case("both");
+    const SCREENSHOT_KEYS: &[&str] = &[
+        "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
+    ];
+    let normalized_key = settings.screenshot_key.trim().to_ascii_uppercase();
+    let normalized_key = if SCREENSHOT_KEYS.contains(&normalized_key.as_str()) {
+        normalized_key
+    } else {
+        "F2".to_string()
+    };
+    if normalized_key != settings.screenshot_key {
+        settings.screenshot_key = normalized_key;
+        dirty = true;
+    }
+    let original_discord_id = settings.discord_client_id.clone();
+    let cleaned_discord_id = original_discord_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.chars().all(|ch| ch.is_ascii_digit()))
+        .map(str::to_string);
+    if cleaned_discord_id != original_discord_id {
+        dirty = true;
+    }
+    settings.discord_client_id = cleaned_discord_id;
     if dirty {
         let _ = save(paths, &settings);
     }

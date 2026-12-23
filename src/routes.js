@@ -50,11 +50,35 @@ export default new createRouter({
       },
     },
     {
+      path: '/gallery',
+      name: 'ScreenshotGallery',
+      component: Pages.Gallery,
+      meta: {
+        breadcrumb: [{ name: 'Gallery' }],
+      },
+    },
+    {
       path: '/servers',
       name: 'Servers',
       component: Pages.Servers,
       meta: {
         breadcrumb: [{ name: 'Servers' }],
+      },
+    },
+    {
+      path: '/local-servers',
+      name: 'LocalServers',
+      component: Pages.LocalServers,
+      meta: {
+        breadcrumb: [{ name: 'Local servers' }],
+      },
+    },
+    {
+      path: '/native-clients',
+      name: 'NativeClients',
+      component: Pages.NativeClients,
+      meta: {
+        breadcrumb: [{ name: 'Native clients' }],
       },
     },
     {

@@ -45,7 +45,8 @@ impl MetadataCache {
                 uuid TEXT NOT NULL,
                 access_token TEXT NOT NULL,
                 refresh_token TEXT,
-                expires_unix INTEGER
+                expires_unix INTEGER,
+                xuid TEXT
             );
             CREATE TABLE IF NOT EXISTS installed_versions (
                 id TEXT PRIMARY KEY,
@@ -71,6 +72,7 @@ impl MetadataCache {
             "ALTER TABLE instances ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0",
             [],
         );
+        let _ = conn.execute("ALTER TABLE accounts ADD COLUMN xuid TEXT", []);
         let _ = conn.execute(
             "UPDATE instances SET sort_order = created_unix WHERE sort_order = 0 OR sort_order IS NULL",
             [],
@@ -124,6 +126,16 @@ impl MetadataCache {
                     ttl_secs = excluded.ttl_secs",
                 params![key, body, unix_now() as i64, ttl_secs],
             )?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn clear_api_cache(&self) -> Result<(), LauncherError> {
+        let db = self.conn.clone();
+        spawn_db(move || {
+            let conn = lock_db(&db);
+            conn.execute("DELETE FROM api_cache", [])?;
             Ok(())
         })
         .await
@@ -306,15 +318,16 @@ impl MetadataCache {
         spawn_db(move || {
             let conn = lock_db(&db);
             conn.execute(
-                "INSERT INTO accounts (id, kind, username, uuid, access_token, refresh_token, expires_unix)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                "INSERT INTO accounts (id, kind, username, uuid, access_token, refresh_token, expires_unix, xuid)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT(id) DO UPDATE SET
                     kind = excluded.kind,
                     username = excluded.username,
                     uuid = excluded.uuid,
                     access_token = excluded.access_token,
                     refresh_token = excluded.refresh_token,
-                    expires_unix = excluded.expires_unix",
+                    expires_unix = excluded.expires_unix,
+                    xuid = COALESCE(excluded.xuid, accounts.xuid)",
                 params![
                     account.id,
                     account.kind,
@@ -322,7 +335,8 @@ impl MetadataCache {
                     account.uuid,
                     account.access_token,
                     account.refresh_token,
-                    account.expires_unix
+                    account.expires_unix,
+                    account.xuid
                 ],
             )?;
             Ok(())
@@ -342,7 +356,7 @@ impl MetadataCache {
         spawn_db(move || {
             let conn = lock_db(&db);
             let mut stmt = conn.prepare(
-                "SELECT id, kind, username, uuid, access_token, refresh_token, expires_unix FROM accounts",
+                "SELECT id, kind, username, uuid, access_token, refresh_token, expires_unix, xuid FROM accounts",
             )?;
             let rows = stmt.query_map([], |row| {
                 Ok(StoredAccount {
@@ -353,6 +367,7 @@ impl MetadataCache {
                     access_token: row.get(4)?,
                     refresh_token: row.get(5)?,
                     expires_unix: row.get(6)?,
+                    xuid: row.get(7)?,
                 })
             })?;
             let mut out = Vec::new();

@@ -2,15 +2,13 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 import { Button } from '@modrinth/ui'
 import { useBreadcrumbs } from '@/store/breadcrumbs'
-import { useI18n } from '@/helpers/i18n.js'
+import { t as i18n } from '@/helpers/i18n.js'
 import { handleError } from '@/store/notifications.js'
 import { listLocalServers, deleteLocalServer, installLocalServer, localServerRunning, onLocalServerLog, saveLocalServer, startLocalServer, stopLocalServer } from '@/helpers/localServers.js'
-
-const { t: i18n } = useI18n()
 useBreadcrumbs().setRootContext({ name: i18n('localServers.title'), link: '/local-servers' })
 const servers = ref([]), logs = ref([]), running = ref({}), busy = ref(false)
 let unlisten
-const draft = ref({ name: '', kind: 'paper', gameVersion: '1.21.4', build: '', port: 25565, eulaAccepted: false })
+const draft = ref({ name: '', kind: 'paper', gameVersion: '1.21.11', build: '', port: 25565, eulaAccepted: false })
 async function refresh() {
   try {
     servers.value = await listLocalServers()

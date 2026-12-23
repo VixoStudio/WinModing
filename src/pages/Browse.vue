@@ -265,21 +265,43 @@ async function refreshSearchInner() {
     }
   }
 
+  const decodeFacet = (value) => {
+    const raw = String(value || '').replace(/^categories:/, '')
+    try {
+      return decodeURIComponent(raw)
+    } catch {
+      return raw
+    }
+  }
+  const gameVersions = [...selectedVersions.value].filter(Boolean)
+  const loaderFilter = orFacets.value.map(decodeFacet).filter(Boolean)
+  const categoryFilter = facets.value.map(decodeFacet).filter(Boolean)
+  const excludeIds =
+    hideAlreadyInstalled.value && instanceContext.value
+      ? Object.values(instanceProjects.value || {})
+          .map((item) => item?.metadata?.project_id)
+          .filter(Boolean)
+      : []
   const catalog = await Promise.race([
     get_catalog_results({
       text: catalogQueryText(query.value || ''),
       projectType: projectType.value === 'datapack' ? 'mod' : projectType.value,
       limit: Number(maxResults.value) || 20,
       offset,
-      gameVersion: selectedVersions.value[0] || instanceContext.value?.game_version || null,
+      gameVersion: gameVersions[0] || null,
+      gameVersions,
       loader:
-        instanceContext.value && !ignoreInstanceLoaders.value
+        loaderFilter.find((item) =>
+          ['fabric', 'forge', 'quilt', 'neoforge'].includes(item.toLowerCase()),
+        ) ||
+        (instanceContext.value && !ignoreInstanceLoaders.value
           ? instanceContext.value.loader
-          : orFacets.value
-              .map((item) => String(item).replace(/^categories:/, ''))
-              .find((item) =>
-                ['fabric', 'forge', 'quilt', 'neoforge'].includes(item.toLowerCase()),
-              ) || null,
+          : null),
+      loaders: loaderFilter,
+      categories: categoryFilter,
+      environments: [...selectedEnvironments.value],
+      openSource: onlyOpenSource.value,
+      excludeIds,
       showBoth: catalogSource.value === 'both',
       source: catalogSource.value,
       duplicatePref: catalogSource.value === 'both' ? duplicatePref.value : 'modrinth',
@@ -638,7 +660,7 @@ const isModProject = computed(() => ['modpack', 'mod'].includes(projectType.valu
 
 <template>
   <div ref="searchWrapper" class="search-container">
-    <aside class="filter-panel" @scroll="$refs.promo.scroll()">
+    <aside class="filter-panel">
       <Card v-if="instanceContext" class="small-instance">
         <router-link :to="`/instance/${encodeURIComponent(instanceContext.path)}`" class="instance">
           <Avatar

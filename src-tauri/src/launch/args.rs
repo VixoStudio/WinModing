@@ -2,7 +2,6 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::error::LauncherError;
-use crate::protocol::{LAUNCHER_NAME, LAUNCHER_VERSION};
 
 #[derive(Debug, Clone)]
 pub struct HostEnv {
@@ -31,6 +30,12 @@ pub struct LaunchTokens {
     pub uuid: String,
     pub access_token: String,
     pub user_type: String,
+    /// Brand/version passed to `${launcher_name}` / `${launcher_version}`.
+    pub launcher_name: String,
+    pub launcher_version: String,
+    /// `--clientId` and `--xuid` values (official launcher style for MSA accounts).
+    pub client_id: String,
+    pub xuid: String,
     pub version_name: String,
     pub version_type: String,
     pub game_directory: String,
@@ -65,6 +70,36 @@ pub struct VersionDocument {
     pub legacy_arguments: Option<String>,
     #[serde(rename = "type", default)]
     pub version_type: Option<String>,
+    /// Official log4j2 configuration reference (`logging.client`), used to make the
+    /// game write `logs/latest.log` like the vanilla launcher.
+    #[serde(default)]
+    pub logging: Option<LoggingConfig>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LoggingConfig {
+    #[serde(default)]
+    pub client: Option<LoggingClient>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LoggingClient {
+    #[serde(default)]
+    pub argument: Option<String>,
+    #[serde(default)]
+    pub file: Option<LoggingFile>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LoggingFile {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub sha1: Option<String>,
+    #[serde(default)]
+    pub size: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -212,6 +247,7 @@ pub fn merge_documents(parent: VersionDocument, child: VersionDocument) -> Versi
         },
         legacy_arguments: child.legacy_arguments.or(parent.legacy_arguments),
         version_type: child.version_type.or(parent.version_type),
+        logging: child.logging.or(parent.logging),
     }
 }
 
@@ -281,6 +317,33 @@ pub fn is_native_coordinate(name: &str) -> bool {
     name.split(':').any(|part| part.starts_with("natives-"))
 }
 
+/// Whether a native classifier coordinate targets the current CPU architecture.
+/// Mojang manifests ship `natives-windows`, `natives-windows-arm64` and
+/// `natives-windows-x86` all with only `os.name = windows` rules, so the
+/// architecture must be checked from the classifier name (otherwise x86/arm64
+/// DLLs overwrite x64 ones when natives are extracted).
+pub fn native_matches_arch(name: &str, arch: &str) -> bool {
+    let classifier = name
+        .rsplit(':')
+        .next()
+        .unwrap_or(name)
+        .to_ascii_lowercase();
+    let is_arm64 = classifier.contains("arm64") || classifier.contains("aarch64");
+    let is_arm32 = classifier.contains("arm32");
+    let is_x86 = classifier.ends_with("-x86")
+        || classifier.ends_with("-32")
+        || classifier.contains("-x86-");
+    let is_x64 = classifier.ends_with("-64")
+        || classifier.ends_with("-x64")
+        || classifier.contains("x86_64");
+    match arch {
+        "x86_64" | "amd64" => !is_arm64 && !is_arm32 && !is_x86,
+        "x86" | "i686" => is_x86,
+        "aarch64" | "arm64" => is_arm64,
+        _ => !is_x64 && !is_x86 && !is_arm64 && !is_arm32,
+    }
+}
+
 pub fn expand_arguments(
     entries: &[ArgumentEntry],
     host: &HostEnv,
@@ -334,6 +397,17 @@ pub fn substitute(template: &str, tokens: &LaunchTokens) -> String {
         .replace("${auth_session}", &tokens.access_token)
         .replace("${user_type}", &tokens.user_type)
         .replace("${user_properties}", "{}")
+        // Optional official-launcher arguments (empty for offline/Ely.by accounts,
+        // populated with real values for licensed Microsoft accounts).
+        .replace("${clientid}", &tokens.client_id)
+        .replace("${auth_xuid}", &tokens.xuid)
+        .replace("${xuid}", &tokens.xuid)
+        .replace("${resolution_width}", "")
+        .replace("${resolution_height}", "")
+        .replace("${quickPlayPath}", "")
+        .replace("${quickPlaySingleplayer}", "")
+        .replace("${quickPlayMultiplayer}", "")
+        .replace("${quickPlayRealms}", "")
         .replace("${version_name}", &tokens.version_name)
         .replace("${version_type}", &tokens.version_type)
         .replace("${game_directory}", &tokens.game_directory)
@@ -343,8 +417,8 @@ pub fn substitute(template: &str, tokens: &LaunchTokens) -> String {
         .replace("${classpath}", &tokens.classpath)
         .replace("${library_directory}", &tokens.library_directory)
         .replace("${classpath_separator}", classpath_separator())
-        .replace("${launcher_name}", LAUNCHER_NAME)
-        .replace("${launcher_version}", LAUNCHER_VERSION)
+        .replace("${launcher_name}", &tokens.launcher_name)
+        .replace("${launcher_version}", &tokens.launcher_version)
 }
 
 #[derive(Debug, Clone)]
@@ -372,6 +446,43 @@ pub fn server_launch_args(game_version: &str, address: &str) -> Vec<String> {
     } else {
         vec!["--server".into(), host, "--port".into(), port]
     }
+}
+
+/// `--quickPlaySingleplayer <world>` (1.20+): the game opens the saved world
+/// straight from the title screen.
+pub fn world_launch_args(game_version: &str, world: &str) -> Vec<String> {
+    let world = world.trim();
+    if world.is_empty() || world.len() > 128 || world.chars().any(char::is_control) {
+        return Vec::new();
+    }
+    if version_at_least(game_version, 1, 20) {
+        vec!["--quickPlaySingleplayer".into(), world.to_string()]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Whether the expanded manifest passes a check. Only entries whose rules
+/// allow this host count: the launcher must not repeat an option the manifest
+/// already emits (the game rejects duplicate single-value options).
+pub fn argument_list_matches(
+    entries: &[ArgumentEntry],
+    host: &HostEnv,
+    matches: impl Fn(&str) -> bool + Copy,
+) -> bool {
+    let carries = |value: &Value| match value {
+        Value::String(text) => matches(text),
+        Value::Array(items) => items.iter().any(|item| item.as_str().is_some_and(matches)),
+        _ => false,
+    };
+    entries.iter().any(|entry| match entry {
+        ArgumentEntry::Plain(value) => matches(value),
+        ArgumentEntry::Conditional { rules, value } => rules_allow(rules, host) && carries(value),
+    })
+}
+
+pub fn argument_list_emits(entries: &[ArgumentEntry], host: &HostEnv, flag: &str) -> bool {
+    argument_list_matches(entries, host, |text| text == flag)
 }
 
 fn version_at_least(game_version: &str, major: u32, minor: u32) -> bool {
@@ -441,6 +552,10 @@ mod tests {
             uuid: "uuid".into(),
             access_token: "token".into(),
             user_type: "msa".into(),
+            launcher_name: "WinModing".into(),
+            launcher_version: "0.3.2".into(),
+            client_id: String::new(),
+            xuid: String::new(),
             version_name: "1.20.1".into(),
             version_type: "release".into(),
             game_directory: "C:/instances/demo".into(),
@@ -473,6 +588,41 @@ mod tests {
     fn substitutes_player_and_classpath() {
         let value = substitute("--username ${auth_player_name} -cp ${classpath}", &tokens());
         assert_eq!(value, "--username Notch -cp client.jar;lib.jar");
+    }
+
+    #[test]
+    fn native_classifiers_are_filtered_by_architecture() {
+        assert!(is_native_coordinate("org.lwjgl:lwjgl:3.3.3:natives-windows"));
+        assert!(native_matches_arch(
+            "org.lwjgl:lwjgl:3.3.3:natives-windows",
+            "x86_64"
+        ));
+        assert!(!native_matches_arch(
+            "org.lwjgl:lwjgl:3.3.3:natives-windows-arm64",
+            "x86_64"
+        ));
+        assert!(!native_matches_arch(
+            "org.lwjgl:lwjgl:3.3.3:natives-windows-x86",
+            "x86_64"
+        ));
+        assert!(native_matches_arch(
+            "org.lwjgl:lwjgl:3.3.3:natives-windows-arm64",
+            "aarch64"
+        ));
+        assert!(native_matches_arch(
+            "org.lwjgl:lwjgl:3.3.3:natives-windows-x86",
+            "x86"
+        ));
+    }
+
+    #[test]
+    fn unresolved_optional_tokens_are_empty() {
+        let value = substitute(
+            "--clientId ${clientid} --xuid ${auth_xuid} --accessToken ${auth_access_token}",
+            &tokens(),
+        );
+        assert_eq!(value, "--clientId  --xuid  --accessToken token");
+        assert!(!value.contains("${"));
     }
 
     #[test]

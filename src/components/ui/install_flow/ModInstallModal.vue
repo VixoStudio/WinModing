@@ -18,7 +18,7 @@ import {
 } from '@/helpers/profile'
 import { open } from '@/helpers/dialog.js'
 import { installVersionDependencies } from '@/store/install.js'
-import { handleError } from '@/store/notifications.js'
+import { handleError, useNotifications } from '@/store/notifications.js'
 import { useRouter } from 'vue-router'
 import { invoke } from '@tauri-apps/api/core'
 import { instanceIconSrc } from '@/helpers/instanceIcon.js'
@@ -39,6 +39,7 @@ const display_icon = ref(null)
 const loader = ref(null)
 const gameVersion = ref(null)
 const creatingInstance = ref(false)
+const downloading = ref(false)
 
 const profiles = ref([])
 
@@ -140,6 +141,37 @@ async function install(instance) {
   onInstall.value(version.id)
 }
 
+const downloadOnly = async () => {
+  if (downloading.value || !project.value) return
+  downloading.value = true
+  try {
+    const version = versions.value?.[0]
+    const result = await invoke('save_catalog_download', {
+      request: {
+        projectId: String(project.value.id || project.value.project_id),
+        versionId: version?.id || null,
+        source: project.value.source || 'modrinth',
+        projectType: project.value.project_type || 'mod',
+      },
+    })
+    onInstall.value?.(version?.id || 'latest')
+    installModal.value?.hide()
+    try {
+      useNotifications().addNotification({
+        title: 'Saved',
+        text: result?.path || result?.fileName || 'WinModing\\downloads',
+        type: 'success',
+      })
+    } catch {
+      /* notification wrapper not ready */
+    }
+  } catch (error) {
+    handleError(error)
+  } finally {
+    downloading.value = false
+  }
+}
+
 const toggleCreation = () => {
   showCreation.value = !showCreation.value
   name.value = null
@@ -176,12 +208,11 @@ const reset_icon = () => {
 const createInstance = async () => {
   creatingInstance.value = true
 
-  const loader =
-    versions.value[0].loaders[0] !== 'forge' &&
-    versions.value[0].loaders[0] !== 'fabric' &&
-    versions.value[0].loaders[0] !== 'quilt'
-      ? 'vanilla'
-      : versions.value[0].loaders[0]
+  const versionLoaders = (versions.value[0].loaders || []).map((value) => String(value).toLowerCase())
+  const pickedLoader = versionLoaders.find(
+    (value) => value === 'fabric' || value === 'quilt' || value === 'forge' || value === 'neoforge',
+  )
+  const loader = pickedLoader || 'vanilla'
 
   const id = await create(
     name.value,
@@ -190,6 +221,10 @@ const createInstance = async () => {
     'latest',
     icon.value,
   ).catch(handleError)
+  if (!id) {
+    creatingInstance.value = false
+    return
+  }
 
   await installMod(id, versions.value[0].id, {
     projectId: project.value.id || project.value.project_id,
@@ -289,6 +324,10 @@ const createInstance = async () => {
         </div>
       </Card>
       <div class="input-group push-right">
+        <Button :disabled="downloading" @click="downloadOnly()">
+          <DownloadIcon />
+          {{ downloading ? 'Saving...' : 'Download only' }}
+        </Button>
         <Button :color="showCreation ? '' : 'primary'" @click="toggleCreation()">
           <PlusIcon />
           {{ showCreation ? 'Hide New Instance' : 'Create new instance' }}

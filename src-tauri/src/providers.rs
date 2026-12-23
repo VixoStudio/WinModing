@@ -208,7 +208,7 @@ pub async fn search_unified(
         .as_deref()
         .unwrap_or("both")
         .to_ascii_lowercase();
-    let (mut items, total_hits) = if show_both {
+    let (mut items, mut total_hits) = if show_both {
         concat_catalog_page(
             &modrinth,
             &curseforge,
@@ -230,6 +230,33 @@ pub async fn search_unified(
         if pref != "both" && pref != "all" {
             items = keep_preferred_source(items, &pref);
         }
+    }
+    if !query.exclude_ids.is_empty() {
+        let excluded: HashSet<String> = query
+            .exclude_ids
+            .iter()
+            .map(|value| {
+                value
+                    .trim()
+                    .to_ascii_lowercase()
+                    .trim_start_matches("cf-")
+                    .to_string()
+            })
+            .filter(|value| !value.is_empty())
+            .collect();
+        let before = items.len();
+        items.retain(|item| {
+            let id = item
+                .id
+                .trim()
+                .to_ascii_lowercase()
+                .trim_start_matches("cf-")
+                .to_string();
+            let slug = item.slug.trim().to_ascii_lowercase();
+            !excluded.contains(&id) && !excluded.contains(&slug)
+        });
+        let removed = before.saturating_sub(items.len()) as u64;
+        total_hits = total_hits.saturating_sub(removed);
     }
     if let Some((owner, repo)) = parse_github_repo(&original_text) {
         if !items
@@ -324,12 +351,12 @@ async fn join_catalog_providers(
         Some(Ok((Vec::new(), 0)))
     };
     let started = tokio::time::Instant::now();
-    while left.is_none() || right.is_none() {
-        let had_one = left.is_some() || right.is_some();
-        let wait = if had_one {
-            Duration::from_millis(1500)
+    while (want_modrinth && left.is_none()) || (want_curseforge && right.is_none()) {
+        let got_any = (want_modrinth && left.is_some()) || (want_curseforge && right.is_some());
+        let wait = if got_any {
+            Duration::from_secs(4)
         } else {
-            Duration::from_secs(6).saturating_sub(started.elapsed())
+            Duration::from_secs(18).saturating_sub(started.elapsed())
         };
         if wait.is_zero() {
             break;
@@ -366,6 +393,8 @@ async fn search_relaxing(
             let mut relaxed = query.clone();
             relaxed.game_version = None;
             relaxed.loader = None;
+            relaxed.game_versions.clear();
+            relaxed.loaders.clear();
             match provider.search(&relaxed).await {
                 Ok((rows, total)) if !rows.is_empty() => Ok((rows, total)),
                 Ok(_) => Ok((empty_rows, empty_total)),
@@ -529,23 +558,98 @@ fn keep_preferred_source(items: Vec<UnifiedMod>, pref: &str) -> Vec<UnifiedMod> 
 
 pub fn modrinth_search_url(query: &CatalogQuery) -> Result<String, LauncherError> {
     let mut facets: Vec<Vec<String>> = vec![vec![format!("project_type:{}", query.project_type)]];
-    if let Some(loader) = query
-        .loader
-        .as_deref()
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
+    for category in query
+        .categories
+        .iter()
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
     {
-        if loader != "vanilla" {
-            facets.push(vec![format!("categories:{loader}")]);
+        facets.push(vec![format!("categories:{category}")]);
+    }
+    let mut loaders: Vec<String> = query
+        .loaders
+        .iter()
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| !value.is_empty() && value != "vanilla")
+        .collect();
+    if loaders.is_empty() {
+        if let Some(loader) = query
+            .loader
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("vanilla"))
+        {
+            loaders.push(loader.to_string());
         }
     }
-    if let Some(game) = query
-        .game_version
-        .as_deref()
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-    {
-        facets.push(vec![format!("versions:{game}")]);
+    loaders.sort();
+    loaders.dedup();
+    if !loaders.is_empty() {
+        facets.push(
+            loaders
+                .iter()
+                .map(|loader| format!("categories:{loader}"))
+                .collect(),
+        );
+    }
+    let mut versions: Vec<String> = query
+        .game_versions
+        .iter()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .collect();
+    if versions.is_empty() {
+        if let Some(game) = query
+            .game_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            versions.push(game.to_string());
+        }
+    }
+    versions.sort();
+    versions.dedup();
+    if !versions.is_empty() {
+        facets.push(
+            versions
+                .iter()
+                .map(|version| format!("versions:{version}"))
+                .collect(),
+        );
+    }
+    let wants_client = query
+        .environments
+        .iter()
+        .any(|value| value.eq_ignore_ascii_case("client"));
+    let wants_server = query
+        .environments
+        .iter()
+        .any(|value| value.eq_ignore_ascii_case("server"));
+    if wants_client && wants_server {
+        facets.push(vec!["client_side:required".into()]);
+        facets.push(vec!["server_side:required".into()]);
+    } else if wants_client {
+        facets.push(vec![
+            "client_side:optional".into(),
+            "client_side:required".into(),
+        ]);
+        facets.push(vec![
+            "server_side:optional".into(),
+            "server_side:unsupported".into(),
+        ]);
+    } else if wants_server {
+        facets.push(vec![
+            "client_side:optional".into(),
+            "client_side:unsupported".into(),
+        ]);
+        facets.push(vec![
+            "server_side:optional".into(),
+            "server_side:required".into(),
+        ]);
+    }
+    if query.open_source {
+        facets.push(vec!["open_source:true".into()]);
     }
     let facets_json =
         serde_json::to_string(&facets).map_err(|err| LauncherError::Message(err.to_string()))?;
@@ -582,20 +686,53 @@ pub fn curseforge_search_url(query: &CatalogQuery) -> String {
     if !text.is_empty() {
         parts.push(format!("searchFilter={}", urlencoding::encode(text)));
     }
-    if let Some(game) = query
-        .game_version
-        .as_deref()
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-    {
-        let encoded = serde_json::to_string(&[game]).unwrap_or_else(|_| format!("[\"{game}\"]"));
+    let mut versions: Vec<String> = query
+        .game_versions
+        .iter()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .collect();
+    if versions.is_empty() {
+        if let Some(game) = query
+            .game_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            versions.push(game.to_string());
+        }
+    }
+    if !versions.is_empty() {
+        let encoded =
+            serde_json::to_string(&versions).unwrap_or_else(|_| format!("[\"{}\"]", versions[0]));
         parts.push(format!("gameVersions={}", urlencoding::encode(&encoded)));
     }
     if class_id == 6 || class_id == 4471 {
-        if let Some(kind) = query.loader.as_deref().and_then(curseforge_loader_type) {
-            let encoded = serde_json::to_string(&[kind]).unwrap_or_else(|_| format!("[{kind}]"));
+        let mut kinds: Vec<u8> = query
+            .loaders
+            .iter()
+            .filter_map(|value| curseforge_loader_type(value))
+            .collect();
+        if kinds.is_empty() {
+            if let Some(kind) = query.loader.as_deref().and_then(curseforge_loader_type) {
+                kinds.push(kind);
+            }
+        }
+        kinds.sort_unstable();
+        kinds.dedup();
+        if !kinds.is_empty() {
+            let encoded = serde_json::to_string(&kinds).unwrap_or_else(|_| format!("{kinds:?}"));
             parts.push(format!("modLoaderTypes={}", urlencoding::encode(&encoded)));
         }
+    }
+    // Category filter from the CurseForge sidebar: the first numeric id becomes categoryId.
+    if let Some(category) = query
+        .categories
+        .iter()
+        .map(|value| value.trim())
+        .find(|value| !value.is_empty() && value.chars().all(|ch| ch.is_ascii_digit()))
+    {
+        parts.push(format!("categoryId={category}"));
     }
     format!("{CURSEFORGE_API}/mods/search?{}", parts.join("&"))
 }
@@ -1052,6 +1189,7 @@ mod tests {
             source: None,
             duplicate_pref: None,
             index: None,
+            ..Default::default()
         };
         let url = modrinth_search_url(&query).unwrap();
         assert!(url.starts_with("https://api.modrinth.com/v2/search?"));
@@ -1072,6 +1210,7 @@ mod tests {
             source: None,
             duplicate_pref: None,
             index: Some("newest".into()),
+            ..Default::default()
         };
         let url = curseforge_search_url(&query);
         assert!(url.contains("gameVersions="));

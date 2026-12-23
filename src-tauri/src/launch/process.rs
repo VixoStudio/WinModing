@@ -17,101 +17,198 @@ pub struct LogLine {
     pub line: String,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct LaunchExit {
+    pub code: i32,
+    /// True when the launcher stopped the process (manual Stop / delete / shutdown).
+    pub stopped: bool,
+}
+
+struct RunningChild {
+    launch_id: String,
+    pid: u32,
+    child: Child,
+    /// Cached exit code once `try_wait` observed termination.
+    exit: Option<i32>,
+    stop_requested: bool,
+}
+
+impl RunningChild {
+    fn refresh(&mut self) {
+        if self.exit.is_some() {
+            return;
+        }
+        match self.child.try_wait() {
+            Ok(Some(status)) => self.exit = Some(status.code().unwrap_or(-1)),
+            // Broken handle / vanished process — treat as gone.
+            Err(_) => self.exit = Some(-1),
+            Ok(None) => {}
+        }
+    }
+
+    fn is_running(&mut self) -> bool {
+        self.refresh();
+        self.exit.is_none()
+    }
+}
+
+/// Tracks every running Minecraft process. Several accounts may run the same
+/// profile at once, so one instance can own multiple child processes keyed by
+/// their unique `launch_id`.
 #[derive(Clone, Default)]
 pub struct RunningGames {
-    inner: Arc<Mutex<std::collections::HashMap<String, Child>>>,
+    inner: Arc<Mutex<std::collections::HashMap<String, Vec<RunningChild>>>>,
 }
 
 impl RunningGames {
-    /// Drop finished/crashed children so a dead session cannot block relaunch.
-    pub fn reap(&self) {
-        let mut map = self
-            .inner
+    fn lock(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, Vec<RunningChild>>> {
+        self.inner
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut dead = Vec::new();
-        for (id, child) in map.iter_mut() {
-            match child.try_wait() {
-                Ok(Some(_)) => dead.push(id.clone()),
-                // Broken handle / vanished process — treat as gone.
-                Err(_) => dead.push(id.clone()),
-                Ok(None) => {}
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Update cached exit codes for every tracked process. Entries stay in the map
+    /// until the owning watcher consumes the exit via `finish_launch`.
+    pub fn reap(&self) {
+        let mut map = self.lock();
+        for children in map.values_mut() {
+            for entry in children.iter_mut() {
+                entry.refresh();
             }
         }
-        for id in dead {
-            map.remove(&id);
-        }
     }
 
+    /// True when at least one live process is running for this profile.
     pub fn contains(&self, instance_id: &str) -> bool {
-        // Reap first so UI / relaunch never see a dead Child as "running".
-        self.reap();
-        self.inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .contains_key(instance_id)
+        let mut map = self.lock();
+        map.get_mut(instance_id).is_some_and(|children| {
+            children.iter_mut().any(|entry| entry.is_running())
+        })
     }
 
-    /// Map membership only (no reap). Used by the exit watcher after poll_exit.
-    pub fn is_tracked(&self, instance_id: &str) -> bool {
-        self.inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .contains_key(instance_id)
+    /// Number of live processes for this profile.
+    pub fn count(&self, instance_id: &str) -> usize {
+        let mut map = self.lock();
+        let Some(children) = map.get_mut(instance_id) else {
+            return 0;
+        };
+        let mut count = 0;
+        for entry in children.iter_mut() {
+            if entry.is_running() {
+                count += 1;
+            }
+        }
+        count
     }
 
-    pub async fn stop(&self, instance_id: &str) -> Result<(), LauncherError> {
-        let child = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(instance_id);
-        if let Some(mut child) = child {
-            match child.try_wait() {
-                Ok(Some(_)) | Err(_) => {}
-                Ok(None) => {
-                    if let Err(err) = child.kill().await {
-                        // Slot already cleared — do not block relaunch on kill failure.
-                        let _ = err;
-                    }
+    /// True when any tracked process (any profile) is still running.
+    pub fn any_running(&self) -> bool {
+        let mut map = self.lock();
+        for children in map.values_mut() {
+            for entry in children.iter_mut() {
+                if entry.is_running() {
+                    return true;
                 }
+            }
+        }
+        false
+    }
+
+    /// Map membership only (may include processes that exited but were not consumed yet).
+    pub fn is_tracked(&self, instance_id: &str) -> bool {
+        self.lock()
+            .get(instance_id)
+            .is_some_and(|children| !children.is_empty())
+    }
+
+    pub fn is_tracked_launch(&self, instance_id: &str, launch_id: &str) -> bool {
+        self.lock()
+            .get(instance_id)
+            .is_some_and(|children| children.iter().any(|entry| entry.launch_id == launch_id))
+    }
+
+    /// Whether `launch_id` is the oldest live process of the profile. Used so
+    /// playtime is counted once even when several accounts run together.
+    pub fn is_primary(&self, instance_id: &str, launch_id: &str) -> bool {
+        let mut map = self.lock();
+        let Some(children) = map.get_mut(instance_id) else {
+            return false;
+        };
+        for entry in children.iter_mut() {
+            if entry.is_running() {
+                return entry.launch_id == launch_id;
+            }
+        }
+        false
+    }
+
+    /// PID of the oldest live process of the profile (for Discord presence handoff).
+    pub fn first_pid(&self, instance_id: &str) -> Option<u32> {
+        let mut map = self.lock();
+        let children = map.get_mut(instance_id)?;
+        for entry in children.iter_mut() {
+            if entry.is_running() {
+                return Some(entry.pid);
+            }
+        }
+        None
+    }
+
+    /// Ask every live process of the profile to terminate. Entries stay tracked so
+    /// their watchers can report the stop and run the post-exit hook exactly once.
+    pub async fn stop(&self, instance_id: &str) -> Result<(), LauncherError> {
+        let mut map = self.lock();
+        let Some(children) = map.get_mut(instance_id) else {
+            return Ok(());
+        };
+        for entry in children.iter_mut() {
+            if entry.is_running() {
+                entry.stop_requested = true;
+                // start_kill is non-blocking; the watcher observes the exit status.
+                let _ = entry.child.start_kill();
             }
         }
         Ok(())
     }
 
-    pub fn poll_exit(&self, instance_id: &str) -> Option<i32> {
-        let mut map = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let child = map.get_mut(instance_id)?;
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                map.remove(instance_id);
-                Some(status.code().unwrap_or(-1))
-            }
-            Err(_) => {
-                map.remove(instance_id);
-                Some(-1)
-            }
-            Ok(None) => None,
+    /// Poll one launch of an instance. Returns its exit info once it has ended.
+    pub fn poll_exit(&self, instance_id: &str, launch_id: &str) -> Option<LaunchExit> {
+        let mut map = self.lock();
+        let children = map.get_mut(instance_id)?;
+        let entry = children
+            .iter_mut()
+            .find(|entry| entry.launch_id == launch_id)?;
+        entry.refresh();
+        let code = entry.exit?;
+        Some(LaunchExit {
+            code,
+            stopped: entry.stop_requested,
+        })
+    }
+
+    /// Remove a finished launch entry and return how many launch entries remain
+    /// for the profile (still waiting for their own watcher to finish).
+    pub fn finish_launch(&self, instance_id: &str, launch_id: &str) -> usize {
+        let mut map = self.lock();
+        let Some(children) = map.get_mut(instance_id) else {
+            return 0;
+        };
+        children.retain(|entry| entry.launch_id != launch_id);
+        let remaining = children.len();
+        if remaining == 0 {
+            map.remove(instance_id);
         }
+        remaining
     }
 }
 
 pub async fn spawn_game(
     games: &RunningGames,
     instance_id: &str,
+    launch_id: &str,
     plan: &PlannedCommand,
     logs: mpsc::UnboundedSender<LogLine>,
 ) -> Result<u32, LauncherError> {
-    // Reap finished/crashed children so a dead session cannot block relaunch.
-    if games.contains(instance_id) {
-        return Err(LauncherError::AlreadyRunning {
-            id: instance_id.to_string(),
-        });
-    }
     let mut command = Command::new(&plan.java_path);
     command
         .args(&plan.args)
@@ -146,10 +243,16 @@ pub async fn spawn_game(
     pump(instance_id, "stdout", stdout, logs.clone());
     pump(instance_id, "stderr", stderr, logs);
     games
-        .inner
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(instance_id.to_string(), child);
+        .entry(instance_id.to_string())
+        .or_default()
+        .push(RunningChild {
+            launch_id: launch_id.to_string(),
+            pid,
+            child,
+            exit: None,
+            stop_requested: false,
+        });
     Ok(pid)
 }
 

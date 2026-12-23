@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::cache::MetadataCache;
 use crate::domain::{instance_id_is_safe, ResolvedFile};
@@ -15,10 +15,15 @@ use crate::protocol::{
 use crate::providers::{self, ModrinthApi, VersionSource};
 
 mod icons;
+mod modpack;
 mod optimize;
 mod paths;
 pub use icons::attach_icon_data;
 pub use icons::{assign_random_icon, file_data_url};
+pub(crate) use modpack::{
+    export_profile_mrpack, install_modpack_catalog, install_modpack_file,
+    list_pack_export_candidates,
+};
 pub use optimize::install_optimization_mods;
 use paths::{folder_for, index_path, options_path, relative_is_safe};
 
@@ -154,6 +159,59 @@ pub fn ignore_mod_update(
     write_options(root, &serde_json::Value::Object(map))
 }
 
+fn is_local_content(item: &InstalledContent) -> bool {
+    item.source.eq_ignore_ascii_case("local")
+        || item
+            .project_id
+            .trim()
+            .to_ascii_lowercase()
+            .starts_with("local:")
+}
+
+fn installed_content_path(root: &Path, item: &InstalledContent) -> Option<PathBuf> {
+    let dir = root.join(&item.folder);
+    let direct = dir.join(&item.file_name);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let lower = item.file_name.to_ascii_lowercase();
+    let mut candidates = Vec::new();
+    if let Some(stripped) = item.file_name.strip_suffix(".disabled") {
+        candidates.push(dir.join(stripped));
+    } else if let Some(stripped) = item.file_name.strip_suffix(".jar") {
+        candidates.push(dir.join(format!("{stripped}.jar.disabled")));
+    }
+    if !lower.ends_with(".disabled") {
+        candidates.push(dir.join(format!("{}.disabled", item.file_name)));
+    }
+    candidates.into_iter().find(|path| path.is_file())
+}
+
+/// Local jars added via “From file” have no Modrinth/CDN icon URL; extract the
+/// icon embedded in the jar (fabric.mod.json / quilt.mod.json / mods.toml /
+/// mcmod.info / pack.png) so the mods list shows the real mod icon.
+fn attach_local_mod_icons(root: &Path, files: &mut [InstalledContent]) {
+    for item in files.iter_mut() {
+        if !is_local_content(item) {
+            continue;
+        }
+        if item
+            .icon_url
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|value| !value.is_empty())
+        {
+            continue;
+        }
+        let Some(path) = installed_content_path(root, item) else {
+            continue;
+        };
+        if let Some(url) = icons::mod_jar_icon_data_url(&path) {
+            item.icon_url = Some(url);
+        }
+    }
+}
+
 pub fn list_installed(
     paths: &AppPaths,
     instance_id: &str,
@@ -164,9 +222,16 @@ pub fn list_installed(
             reason: "unsafe instance id".into(),
         });
     }
-    let root = paths.instance_dir(instance_id);
-    prune_missing(&root)?;
-    Ok(read_index(&root).files)
+    list_installed_at(&paths.instance_dir(instance_id))
+}
+
+/// Same as [`list_installed`] for an already resolved profile folder (lets the
+/// command run the jar parsing on the blocking pool).
+pub fn list_installed_at(root: &Path) -> Result<Vec<InstalledContent>, LauncherError> {
+    prune_missing(root)?;
+    let mut files = read_index(root).files;
+    attach_local_mod_icons(root, &mut files);
+    Ok(files)
 }
 
 fn covers_project(item: &InstalledContent, project_id: &str) -> bool {
@@ -702,9 +767,8 @@ async fn resolve_curseforge_file(
 ) -> Result<ResolvedFile, LauncherError> {
     let project_id = curseforge_numeric_id(project_id);
     let file = if let Some(file_id) = version_id.filter(|value| {
-        curseforge_numeric_id(value)
-            .chars()
-            .all(|ch| ch.is_ascii_digit())
+        let trimmed = curseforge_numeric_id(value);
+        !trimmed.is_empty() && trimmed.chars().all(|ch| ch.is_ascii_digit())
     }) {
         let file_id = curseforge_numeric_id(file_id);
         let parsed: CfFileWrap = http
@@ -759,7 +823,12 @@ pub async fn save_catalog_download(
     let preferred = detect_source(source, project_id);
     let slug = slug_of(project_id);
     let file = if preferred == "curseforge" {
-        resolve_curseforge_file(http, &slug, version_id, api_key).await?
+        let numeric = if is_curseforge_id(&slug) {
+            curseforge_numeric_id(&slug).to_string()
+        } else {
+            lookup_curseforge_id(http, &slug, api_key).await?
+        };
+        resolve_curseforge_file(http, &numeric, version_id, api_key).await?
     } else {
         resolve_modrinth_file(http, &slug, version_id).await?
     };
@@ -1150,15 +1219,20 @@ pub async fn install_modrinth(
     let folder = folder_for(project_type);
     let root = paths.instance_dir(instance_id);
     let dest = root.join(folder);
-    let root_icon = fetch_modrinth_icon(http, project_id).await;
+    // The requested project may be passed as a slug; Modrinth versions carry the canonical
+    // project id, so compare against the root file's id instead of the raw argument.
+    let root_project = files
+        .first()
+        .map(|file| file.project_id.clone())
+        .unwrap_or_else(|| project_id.to_string());
+    let root_icon = fetch_modrinth_icon(http, &root_project).await;
     let mut installed_names = Vec::new();
     for file in files {
-        if file.project_id != project_id
-            && is_installed(paths, instance_id, &file.project_id).unwrap_or(false)
-        {
+        let is_root = same_project(&file.project_id, &root_project);
+        if !is_root && is_installed(paths, instance_id, &file.project_id).unwrap_or(false) {
             continue;
         }
-        let icon = if file.project_id == project_id {
+        let icon = if is_root {
             root_icon.clone()
         } else {
             fetch_modrinth_icon(http, &file.project_id).await
@@ -1172,7 +1246,7 @@ pub async fn install_modrinth(
             Some(&file.key),
             icon.as_deref(),
         )? {
-            if file.project_id == project_id {
+            if is_root {
                 installed_names.push(existing);
             }
             continue;
@@ -1187,7 +1261,7 @@ pub async fn install_modrinth(
             Some(&file.key),
             icon.as_deref(),
         )?;
-        if file.project_id == project_id {
+        if is_root {
             installed_names.extend(names);
         }
     }
@@ -1212,9 +1286,8 @@ pub async fn install_curseforge(
 ) -> Result<Vec<String>, LauncherError> {
     let project_id = curseforge_numeric_id(project_id);
     let file = if let Some(file_id) = version_id.filter(|value| {
-        curseforge_numeric_id(value)
-            .chars()
-            .all(|ch| ch.is_ascii_digit())
+        let trimmed = curseforge_numeric_id(value);
+        !trimmed.is_empty() && trimmed.chars().all(|ch| ch.is_ascii_digit())
     }) {
         let file_id = curseforge_numeric_id(file_id);
         let parsed: CfFileWrap = http
@@ -1437,6 +1510,57 @@ pub struct ContentUpdate {
     pub outdated: bool,
 }
 
+fn cf_project_type(class_id: Option<u64>) -> &'static str {
+    match class_id {
+        Some(12) => "resourcepack",
+        Some(6552) => "shader",
+        Some(4471) => "modpack",
+        _ => "mod",
+    }
+}
+
+fn cf_release_type(value: Option<u8>) -> &'static str {
+    match value {
+        Some(2) => "beta",
+        Some(3) => "alpha",
+        _ => "release",
+    }
+}
+
+fn cf_game_and_loaders(values: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut games = Vec::new();
+    let mut loaders = Vec::new();
+    for value in values {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        let loader = match lower.as_str() {
+            "fabric" => Some("fabric"),
+            "forge" => Some("forge"),
+            "quilt" => Some("quilt"),
+            "neoforge" => Some("neoforge"),
+            _ => None,
+        };
+        if let Some(loader) = loader {
+            if !loaders.iter().any(|item| item == loader) {
+                loaders.push(loader.to_string());
+            }
+            continue;
+        }
+        if matches!(lower.as_str(), "client" | "server" | "datapack")
+            || lower.starts_with("java ")
+        {
+            continue;
+        }
+        if !games.iter().any(|item| item == trimmed) {
+            games.push(trimmed.to_string());
+        }
+    }
+    (games, loaders)
+}
+
 pub async fn catalog_project(
     http: &HttpPool,
     id: &str,
@@ -1455,8 +1579,10 @@ pub async fn catalog_project(
         let icon = data
             .pointer("/logo/thumbnailUrl")
             .or_else(|| data.pointer("/logo/url"))
+            .or_else(|| data.pointer("/logoUrl"))
             .and_then(|item| item.as_str())
-            .unwrap_or("");
+            .map(|item| force_https(item))
+            .unwrap_or_default();
         let summary = data
             .pointer("/summary")
             .and_then(|item| item.as_str())
@@ -1473,24 +1599,84 @@ pub async fn catalog_project(
             .pointer("/slug")
             .and_then(|item| item.as_str())
             .unwrap_or(wanted);
+        let class_id = data.get("classId").and_then(|item| item.as_u64());
+        let indexes: Vec<CfFileIndex> = data
+            .get("latestFilesIndexes")
+            .cloned()
+            .and_then(|value| serde_json::from_value(value).ok())
+            .unwrap_or_default();
+        let (game_versions, loaders) = versions_and_loaders_from_indexes(&indexes);
+        let screenshots = data
+            .get("screenshots")
+            .and_then(|item| item.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let updated = data
+            .get("dateModified")
+            .or_else(|| data.get("dateReleased"))
+            .and_then(|item| item.as_str())
+            .unwrap_or("");
+        let gallery: Vec<serde_json::Value> = screenshots
+            .iter()
+            .enumerate()
+            .filter_map(|(index, shot)| {
+                let raw = shot
+                    .get("url")
+                    .and_then(|item| item.as_str())
+                    .map(force_https)
+                    .filter(|item| !item.is_empty())?;
+                let thumb = shot
+                    .get("thumbnailUrl")
+                    .and_then(|item| item.as_str())
+                    .map(force_https)
+                    .filter(|item| !item.is_empty())
+                    .unwrap_or_else(|| raw.clone());
+                Some(serde_json::json!({
+                    "url": raw,
+                    "raw_url": raw,
+                    "thumbnail_url": thumb,
+                    "title": shot.get("title").and_then(|item| item.as_str()).unwrap_or(""),
+                    "description": shot.get("description").and_then(|item| item.as_str()).unwrap_or(""),
+                    "created": updated,
+                    "ordering": index,
+                }))
+            })
+            .collect();
+        let links = data.get("links").cloned().unwrap_or(serde_json::Value::Null);
+        let link = |key: &str| {
+            links
+                .get(key)
+                .and_then(|item| item.as_str())
+                .filter(|item| !item.trim().is_empty())
+        };
         return Ok(serde_json::json!({
             "id": format!("{CURSEFORGE_ID_PREFIX}{wanted}"),
             "slug": slug,
             "title": title,
             "description": summary,
+            "body": summary,
             "icon_url": icon,
-            "project_type": "mod",
+            "project_type": cf_project_type(class_id),
             "source": "curseforge",
             "versions": [],
+            "game_versions": game_versions,
+            "loaders": loaders,
             "categories": [],
+            "gallery": gallery,
+            "donation_urls": [],
             "downloads": downloads,
             "followers": follows,
             "follows": follows,
-            "client_side": "unknown",
-            "server_side": "unknown",
+            "client_side": "optional",
+            "server_side": "optional",
             "team": null,
-            "published": data.get("dateCreated"),
-            "updated": data.get("dateModified"),
+            "organization": null,
+            "issues_url": link("issuesUrl"),
+            "source_url": link("sourceUrl"),
+            "wiki_url": link("wikiUrl"),
+            "discord_url": null,
+            "published": data.get("dateCreated").or_else(|| data.get("dateReleased")).cloned().unwrap_or(serde_json::Value::Null),
+            "updated": data.get("dateModified").cloned().unwrap_or(serde_json::Value::Null),
         }));
     }
     let url = format!("{MODRINTH_API}/project/{}", urlencoding::encode(wanted));
@@ -1534,42 +1720,53 @@ pub async fn catalog_versions(
                     .clone()
                     .filter(|value| !value.is_empty())
                     .unwrap_or_else(|| file.file_name.clone());
-                let loaders: Vec<String> = file
-                    .game_versions
+                let (game_versions, loaders) = cf_game_and_loaders(&file.game_versions);
+                let fallback_url = curseforge_cdn_url(file.id, &file.file_name);
+                let download_url = file
+                    .download_url
+                    .clone()
+                    .map(|value| force_https(value.trim()))
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or(fallback_url);
+                let dependencies: Vec<serde_json::Value> = file
+                    .dependencies
                     .iter()
-                    .filter_map(|value| {
-                        let lower = value.to_ascii_lowercase();
-                        if lower.contains("fabric") {
-                            Some("fabric".into())
-                        } else if lower.contains("quilt") {
-                            Some("quilt".into())
-                        } else if lower.contains("neoforge") {
-                            Some("neoforge".into())
-                        } else if lower.contains("forge") {
-                            Some("forge".into())
-                        } else {
-                            None
-                        }
+                    .filter(|dep| dep.relation_type == crate::protocol::CF_RELATION_REQUIRED)
+                    .map(|dep| {
+                        serde_json::json!({
+                            "project_id": format!("{CURSEFORGE_ID_PREFIX}{}", dep.mod_id),
+                            "version_id": null,
+                            "dependency_type": "required"
+                        })
                     })
                     .collect();
+                let sha1 = file
+                    .hashes
+                    .iter()
+                    .find(|hash| hash.algo == 1)
+                    .map(|hash| hash.value.clone());
                 serde_json::json!({
                     "id": file.id.to_string(),
                     "name": name,
                     "version_number": name,
-                    "game_versions": file.game_versions,
+                    "game_versions": game_versions,
                     "loaders": loaders,
                     "date_published": file.file_date,
-                    "version_type": "release",
+                    "downloads": file.download_count.unwrap_or(0),
+                    "version_type": cf_release_type(file.release_type),
                     "changelog": "",
                     "author_id": "",
                     "files": [{
                         "id": file.id.to_string(),
                         "filename": file.file_name,
-                        "url": file.download_url,
+                        "url": download_url,
                         "primary": true,
-                        "size": 0
+                        "size": file.file_size.unwrap_or(0),
+                        "hashes": {
+                            "sha1": sha1,
+                        },
                     }],
-                    "dependencies": []
+                    "dependencies": dependencies,
                 })
             })
             .collect());
@@ -1648,11 +1845,9 @@ pub async fn content_updates(
                     .into_iter()
                     .max_by(|left, right| left.file_date.cmp(&right.file_date))
                     .map(|item| {
-                        let raw = item
-                            .display_name
-                            .filter(|value| !value.is_empty())
-                            .unwrap_or(item.file_name);
-                        (item.id.to_string(), pretty_version_label(&raw))
+                        // Keep the version label derived from the file name, exactly as
+                        // `remember()` stored it on install; display names vary wildly.
+                        (item.id.to_string(), pretty_version_label(&item.file_name))
                     }),
                 Err(_) => None,
             }
@@ -1976,6 +2171,41 @@ struct GhAsset {
     browser_download_url: String,
 }
 
+#[derive(Debug, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct CfFileIndex {
+    game_version: Option<String>,
+    mod_loader: Option<u8>,
+}
+
+fn loader_name(kind: Option<u8>) -> Option<&'static str> {
+    match kind {
+        Some(1) => Some("forge"),
+        Some(4) => Some("fabric"),
+        Some(5) => Some("quilt"),
+        Some(6) => Some("neoforge"),
+        _ => None,
+    }
+}
+
+fn versions_and_loaders_from_indexes(indexes: &[CfFileIndex]) -> (Vec<String>, Vec<String>) {
+    let mut versions = Vec::new();
+    let mut loaders = Vec::new();
+    for index in indexes {
+        if let Some(version) = &index.game_version {
+            if !versions.contains(version) {
+                versions.push(version.clone());
+            }
+        }
+        if let Some(name) = loader_name(index.mod_loader) {
+            if !loaders.iter().any(|item| item == name) {
+                loaders.push(name.to_string());
+            }
+        }
+    }
+    (versions, loaders)
+}
+
 fn pick_curseforge_file(files: Vec<CfFile>, game_version: &str, loader: &str) -> Option<CfFile> {
     let game = game_version.trim();
     let loader = loader.trim().to_ascii_lowercase();
@@ -2030,7 +2260,7 @@ struct CfFileWrap {
     data: CfFile,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct CfFile {
     id: u64,
@@ -2040,14 +2270,30 @@ struct CfFile {
     display_name: Option<String>,
     #[serde(default)]
     file_date: Option<String>,
+    #[serde(default)]
+    file_size: Option<u64>,
+    #[serde(default)]
+    download_count: Option<u64>,
     download_url: Option<String>,
+    #[serde(default)]
+    release_type: Option<u8>,
     #[serde(default)]
     game_versions: Vec<String>,
     #[serde(default)]
     hashes: Vec<CfHash>,
+    #[serde(default)]
+    dependencies: Vec<CfDependency>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct CfDependency {
+    mod_id: u64,
+    #[serde(default)]
+    relation_type: u8,
+}
+
+#[derive(Debug, Deserialize, Clone)]
 struct CfHash {
     #[serde(default)]
     value: String,

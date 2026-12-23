@@ -199,11 +199,7 @@ fn ms_error(status: u16, text: &str) -> LauncherError {
     })
 }
 
-async fn ms_json(
-    http: &HttpPool,
-    req: reqwest::RequestBuilder,
-) -> Result<serde_json::Value, LauncherError> {
-    let _ = http;
+async fn ms_json(req: reqwest::RequestBuilder) -> Result<serde_json::Value, LauncherError> {
     let res = req
         .send()
         .await
@@ -217,6 +213,31 @@ async fn ms_json(
         return Ok(serde_json::Value::Null);
     }
     serde_json::from_str(&text).map_err(|err| LauncherError::Message(err.to_string()))
+}
+
+/// Send an authenticated mutation through the whole proxy hop chain (RU networks often
+/// block api.minecraftservices.com on the primary hop). Hard 401/403 auth failures stop early.
+async fn ms_request<F>(http: &HttpPool, build: F) -> Result<serde_json::Value, LauncherError>
+where
+    F: Fn(&reqwest::Client) -> reqwest::RequestBuilder,
+{
+    let mut last = None;
+    for client in http.clients() {
+        match ms_json(build(&client)).await {
+            Ok(value) => return Ok(value),
+            Err(err) => {
+                let text = err.to_string();
+                let hard_auth = text.contains("session expired")
+                    || text.contains("sign in again")
+                    || text.contains("401");
+                last = Some(err);
+                if hard_auth {
+                    break;
+                }
+            }
+        }
+    }
+    Err(last.unwrap_or_else(|| LauncherError::Message("Mojang skin request failed".into())))
 }
 
 pub fn list_textures(root: &Path, kind: &str) -> Result<Vec<TextureEntry>, LauncherError> {
@@ -327,6 +348,133 @@ pub async fn fetch_texture_url(http: &HttpPool, url: &str) -> Result<String, Lau
     Ok(as_data_url(&bytes))
 }
 
+fn valid_player_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    (1..=16).contains(&trimmed.len())
+        && trimmed
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
+/// Download a player's current skin from Mojang by nickname (for the wardrobe).
+pub async fn fetch_player_skin(
+    http: &HttpPool,
+    nickname: &str,
+) -> Result<serde_json::Value, LauncherError> {
+    let nick = nickname.trim();
+    if !valid_player_name(nick) {
+        return Err(LauncherError::Message(
+            "Ник: 1–16 символов (латинские буквы, цифры, _)".into(),
+        ));
+    }
+    let lookup = format!(
+        "https://api.mojang.com/users/profiles/minecraft/{}",
+        urlencoding::encode(nick)
+    );
+    let profile: serde_json::Value = http.get_json(&lookup, &[]).await.map_err(|err| {
+        let text = err.to_string();
+        if text.contains("404") || text.contains("204") || text.contains("not found") {
+            LauncherError::Message(format!("Игрок {nick} не найден"))
+        } else {
+            err
+        }
+    })?;
+    let uuid = profile
+        .get("id")
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let name = profile
+        .get("name")
+        .and_then(|value| value.as_str())
+        .unwrap_or(nick)
+        .trim()
+        .to_string();
+    if uuid.is_empty() {
+        return Err(LauncherError::Message(format!("Игрок {nick} не найден")));
+    }
+    let session_url = format!(
+        "https://sessionserver.mojang.com/session/minecraft/profile/{}",
+        urlencoding::encode(&uuid)
+    );
+    let session: serde_json::Value = http.get_json(&session_url, &[]).await.map_err(|err| {
+        let text = err.to_string();
+        if text.contains("429") {
+            LauncherError::Message(
+                "Mojang временно ограничил запросы — попробуй чуть позже".into(),
+            )
+        } else if text.contains("404") || text.contains("204") {
+            LauncherError::Message(format!("Профиль {name} не найден в Minecraft"))
+        } else {
+            err
+        }
+    })?;
+    let mut skin_url: Option<String> = None;
+    if let Some(props) = session.get("properties").and_then(|value| value.as_array()) {
+        for prop in props {
+            if prop.get("name").and_then(|value| value.as_str()) != Some("textures") {
+                continue;
+            }
+            let Some(value) = prop.get("value").and_then(|value| value.as_str()) else {
+                continue;
+            };
+            let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(value.trim()) else {
+                continue;
+            };
+            let Ok(textures) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+                continue;
+            };
+            if let Some(url) = textures
+                .pointer("/textures/SKIN/url")
+                .and_then(|value| value.as_str())
+            {
+                let url = url.replacen("http://", "https://", 1);
+                if !url.is_empty() {
+                    skin_url = Some(url);
+                    break;
+                }
+            }
+        }
+    }
+    let skin_url = skin_url
+        .ok_or_else(|| LauncherError::Message(format!("У игрока {name} нет скина")))?;
+    let data = fetch_texture_url(http, &skin_url).await?;
+    Ok(serde_json::json!({
+        "name": name,
+        "uuid": uuid,
+        "data": data,
+        "skinUrl": skin_url,
+    }))
+}
+
+/// Save a wardrobe/live skin PNG into `%LOCALAPPDATA%\WinModing\downloads\skins`.
+pub fn save_skin_to_downloads(
+    root: &Path,
+    name: &str,
+    data: &str,
+) -> Result<PathBuf, LauncherError> {
+    let bytes = png_bytes(data)?;
+    let cleaned: String = name
+        .trim()
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let safe = cleaned.trim_matches(['_', '.']).trim();
+    let stem = if safe.is_empty() { "skin" } else { safe };
+    let dir = root.join("downloads").join("skins");
+    fs::create_dir_all(&dir).map_err(|err| crate::error::io_at(&dir, err))?;
+    let path = dir.join(format!("{stem}.png"));
+    fs::write(&path, bytes).map_err(|err| crate::error::io_at(&path, err))?;
+    Ok(path)
+}
+
 pub async fn ms_profile(http: &HttpPool, token: &str) -> Result<serde_json::Value, LauncherError> {
     // Use the multi-hop pool (system proxy / SOCKS) — primary-only fails on many RU IPs.
     let bearer = format!("Bearer {token}");
@@ -371,18 +519,14 @@ pub async fn ms_set_cape(
     token: &str,
     cape_id: &str,
 ) -> Result<serde_json::Value, LauncherError> {
-    let client = http.primary();
     let url = format!("{MS_PROFILE}/capes/active");
     if cape_id.is_empty() {
-        return ms_json(http, client.delete(&url).bearer_auth(token)).await;
+        return ms_request(http, |client| client.delete(&url).bearer_auth(token)).await;
     }
-    ms_json(
-        http,
-        client
-            .put(&url)
-            .bearer_auth(token)
-            .json(&serde_json::json!({ "capeId": cape_id })),
-    )
+    let payload = serde_json::json!({ "capeId": cape_id });
+    ms_request(http, |client| {
+        client.put(&url).bearer_auth(token).json(&payload)
+    })
     .await
 }
 
@@ -410,18 +554,15 @@ pub async fn ms_upload_skin(
     );
     body.extend_from_slice(&bytes);
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-    let client = http.primary();
-    let res = ms_json(
-        http,
+    let url = format!("{MS_PROFILE}/skins");
+    let content_type = format!("multipart/form-data; boundary={boundary}");
+    let res = ms_request(http, |client| {
         client
-            .post(format!("{MS_PROFILE}/skins"))
+            .post(&url)
             .bearer_auth(token)
-            .header(
-                reqwest::header::CONTENT_TYPE,
-                format!("multipart/form-data; boundary={boundary}"),
-            )
-            .body(body),
-    )
+            .header(reqwest::header::CONTENT_TYPE, content_type.clone())
+            .body(body.clone())
+    })
     .await?;
     let active = res["skins"]
         .as_array()
@@ -444,12 +585,6 @@ pub async fn ms_reset_skin(
     http: &HttpPool,
     token: &str,
 ) -> Result<serde_json::Value, LauncherError> {
-    let client = http.primary();
-    ms_json(
-        http,
-        client
-            .delete(format!("{MS_PROFILE}/skins/active"))
-            .bearer_auth(token),
-    )
-    .await
+    let url = format!("{MS_PROFILE}/skins/active");
+    ms_request(http, |client| client.delete(&url).bearer_auth(token)).await
 }

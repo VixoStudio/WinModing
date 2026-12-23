@@ -54,9 +54,17 @@ pub fn select_gc(java_major: u32, xmx_mb: u64) -> GcProfile {
     }
 }
 
-pub fn gc_flags(profile: GcProfile) -> Vec<String> {
+pub fn gc_flags(java_major: u32, profile: GcProfile) -> Vec<String> {
     match profile {
-        GcProfile::GenerationalZgc => vec!["-XX:+UseZGC".into(), "-XX:+ZGenerational".into()],
+        GcProfile::GenerationalZgc => {
+            let mut flags = vec!["-XX:+UseZGC".to_string()];
+            // Generational ZGC is opt-in on Java 21-22 (`-XX:+ZGenerational`);
+            // from Java 23 it is the default and the option was removed in Java 24+.
+            if java_major <= 22 {
+                flags.push("-XX:+ZGenerational".into());
+            }
+            flags
+        }
         GcProfile::AikarG1 => vec![
             "-XX:+UseG1GC".into(),
             "-XX:+ParallelRefProcEnabled".into(),
@@ -108,5 +116,14 @@ mod tests {
     fn large_modern_heap_selects_zgc() {
         assert_eq!(select_gc(21, 4096), GcProfile::GenerationalZgc);
         assert_eq!(select_gc(17, 8192), GcProfile::AikarG1);
+    }
+
+    #[test]
+    fn removed_zgenerational_flag_is_not_passed_to_java_24_plus() {
+        let java21 = gc_flags(21, GcProfile::GenerationalZgc);
+        assert!(java21.iter().any(|flag| flag == "-XX:+ZGenerational"));
+        let java25 = gc_flags(25, GcProfile::GenerationalZgc);
+        assert!(java25.iter().any(|flag| flag == "-XX:+UseZGC"));
+        assert!(!java25.iter().any(|flag| flag.contains("ZGenerational")));
     }
 }

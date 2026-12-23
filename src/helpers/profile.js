@@ -5,6 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { t } from "@/helpers/i18n.js";
 import { offline_login } from "@/helpers/auth.js";
+import { useNotifications } from "@/store/notifications.js";
 
 function loaderName(loader) {
   if (!loader) return "vanilla";
@@ -64,6 +65,11 @@ export function toProfile(record, extra = {}) {
     hooks: extra.hooks ?? { pre_launch: null, wrapper: null, post_exit: null },
     quick_servers: extra.quickServers ?? extra.quick_servers ?? [],
     quickServers: extra.quickServers ?? extra.quick_servers ?? [],
+    // Per-profile account selection; [] means "follow the current launcher account".
+    account_ids: Array.isArray(extra.accountIds ?? extra.account_ids)
+      ? (extra.accountIds ?? extra.account_ids).map(String).filter(Boolean)
+      : [],
+    linked_data: extra.linkedData ?? extra.linked_data ?? record.linkedData ?? record.linked_data ?? null,
   };
 }
 
@@ -141,6 +147,14 @@ export async function get_many(paths) {
   return all.filter((item) => paths.includes(item.path));
 }
 
+function projectTypeForFolder(folder) {
+  const value = String(folder || "").toLowerCase();
+  if (value.startsWith("resourcepack")) return "resourcepack";
+  if (value.startsWith("shader")) return "shader";
+  if (value.startsWith("datapack")) return "datapack";
+  return "mod";
+}
+
 export async function get_projects(path) {
   const files = (await invoke("list_installed_content", { instanceId: path }).catch(() => [])) ?? [];
   const map = {};
@@ -148,15 +162,19 @@ export async function get_projects(path) {
     if (file.hidden) continue;
     const key = `${file.folder}/${file.fileName ?? file.file_name}`;
     const fileName = file.fileName ?? file.file_name;
+    const projectType = projectTypeForFolder(file.folder);
     map[key] = {
       filename: fileName,
       file_name: fileName,
+      folder: file.folder,
+      project_type: projectType,
       disabled: String(fileName).toLowerCase().endsWith('.disabled'),
       metadata: {
         project_id: file.projectId ?? file.project_id,
         version_id: file.versionId ?? file.version_id ?? null,
         version_number: file.versionNumber ?? file.version_number ?? null,
         source: file.source,
+        project_type: projectType,
         icon_url: file.iconUrl ?? file.icon_url ?? null,
       },
     };
@@ -274,10 +292,26 @@ export async function update_repair_modrinth(path) {
   return install(path);
 }
 
-export async function export_profile_mrpack() {}
+export async function get_pack_export_candidates(path) {
+  return (await invoke("list_pack_export_candidates", { id: path })) ?? [];
+}
 
-export async function get_pack_export_candidates() {
-  return [];
+export async function export_profile_mrpack(
+  path,
+  outputPath,
+  files = [],
+  version = "1.0.0",
+  description = "",
+  name = "",
+) {
+  return invoke("export_modpack", {
+    id: path,
+    outputPath,
+    files,
+    version,
+    description,
+    name,
+  });
 }
 
 export async function run(path, server) {
@@ -307,38 +341,73 @@ export async function run(path, server) {
       uuid: uuid || null,
     })
   }
-  const accounts = await invoke("list_accounts");
-  const stored =
-    localStorage.getItem("winmoding.defaultUser");
-  let accountId =
-    (stored && accounts.find((item) => item.id === stored)?.id) || accounts[0]?.id;
-  if (!accountId) {
+  const accounts = (await invoke("list_accounts").catch(() => [])) ?? [];
+  const stored = localStorage.getItem("winmoding.defaultUser");
+  const currentId =
+    (stored && accounts.find((item) => item.id === stored)?.id) || accounts[0]?.id || null;
+  // Per-profile account list; empty means "use the account I'm currently on".
+  const explicitIds = (Array.isArray(profile?.account_ids) ? profile.account_ids : [])
+    .map((id) => String(id))
+    .filter((id, index, list) => id && list.indexOf(id) === index);
+  let selectedIds = explicitIds.filter((id) => accounts.some((item) => item.id === id));
+  if (selectedIds.length === 0 && currentId) {
+    selectedIds = [currentId];
+  }
+  if (selectedIds.length === 0) {
     // No account selected — create a local offline profile on the fly.
     const offlineName = prompt(t("accounts.offlinePrompt") || "Введите ник для оффлайн-аккаунта:");
     if (!offlineName || !offlineName.trim()) {
       throw new Error(t("accounts.needSignIn"));
     }
     const created = await offline_login(offlineName.trim());
-    accountId = created.id;
+    selectedIds = [created.id];
   }
-  const receipt = await invoke("launch_game", {
-    instanceId: path,
-    accountId,
-    xmxMb: null,
-    server: server || null,
-  });
-  try {
-    await emit("process", {
-      uuid: String(receipt.pid),
-      pid: receipt.pid,
-      event: "Launched",
-      message: "Minecraft started",
-      profile_path_id: path,
-    });
-  } catch {
-    /* ignore */
+
+  const receipts = [];
+  const failures = [];
+  for (const accountId of selectedIds) {
+    const account = accounts.find((item) => item.id === accountId);
+    const label = account?.username || accountId;
+    try {
+      const receipt = await invoke("launch_game", {
+        instanceId: path,
+        accountId,
+        xmxMb: null,
+        server: server || null,
+      });
+      receipts.push(receipt);
+      try {
+        await emit("process", {
+          uuid: String(receipt.pid),
+          pid: receipt.pid,
+          event: "Launched",
+          message: `Minecraft started (${receipt.username || label})`,
+          profile_path_id: path,
+        });
+      } catch {
+        /* ignore */
+      }
+    } catch (error) {
+      failures.push(`${label}: ${error?.message || error}`);
+    }
   }
-  return receipt.pid;
+  if (receipts.length === 0) {
+    throw new Error(
+      failures.join("; ") || t("accounts.launchFailed") || "Could not start Minecraft",
+    );
+  }
+  if (failures.length > 0) {
+    try {
+      useNotifications().addNotification({
+        title: t("accounts.partialLaunchTitle") || "Some accounts did not start",
+        text: failures.join("; "),
+        type: "error",
+      });
+    } catch {
+      console.warn("[WinModing] partial launch failures:", failures);
+    }
+  }
+  return receipts[0].pid;
 }
 
 export async function kill(path) {

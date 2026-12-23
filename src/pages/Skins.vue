@@ -3,13 +3,15 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { invoke } from '@tauri-apps/api/core'
 import { Button } from '@modrinth/ui'
-import { PlusIcon, TrashIcon, UploadIcon, CheckIcon } from '@modrinth/assets'
+import { PlusIcon, TrashIcon, UploadIcon, CheckIcon, DownloadIcon, FolderOpenIcon } from '@modrinth/assets'
 import { useBreadcrumbs } from '@/store/breadcrumbs'
 import { handleError } from '@/store/notifications.js'
 import { get_default_user, users } from '@/helpers/auth'
+import { openPath } from '@/helpers/utils.js'
 import {
   deleteSkin,
   detectSlimFromDataUrl,
+  fetchPlayerSkin,
   listSkins,
   msApplySkin,
   msResetSkin,
@@ -17,15 +19,18 @@ import {
   msSkinProfile,
   readFileAsDataUrl,
   saveSkin,
+  saveSkinPng,
   setSkinSlim,
   skinHeadDataUrl,
 } from '@/helpers/skins.js'
 import { mediaSrc } from '@/helpers/media.js'
 import { invalidatePlayerFace } from '@/helpers/playerFace.js'
 import SkinView3d from '@/components/ui/SkinView3d.vue'
-import { t as translate, useI18n } from '@/helpers/i18n.js'
+import { t as translate } from '@/helpers/i18n.js'
 
-const { t: i18n } = useI18n()
+// `useI18n().t` is a computed ref (auto-unwrapped only in templates), so use
+// the plain reactive `t` helper for both script calls and the template.
+const i18n = translate
 const route = useRoute()
 const breadcrumbs = useBreadcrumbs()
 breadcrumbs.setRootContext({ name: translate('nav.skins'), link: route.path })
@@ -43,6 +48,8 @@ const liveSkin = ref(null)
 const liveCapes = ref([])
 const fileInput = ref(null)
 const headThumbs = ref({})
+const lookupNick = ref('')
+const savedFolder = ref('')
 const activeCapeUrl = computed(() => liveCapes.value.find((c) => c.active)?.preview || '')
 
 const canApply = computed(() => accountKind.value === 'microsoft' && selected.value?.data)
@@ -218,6 +225,56 @@ async function removeSelected() {
   }
 }
 
+async function downloadByNick() {
+  const nick = lookupNick.value.trim()
+  if (!nick) {
+    handleError(new Error(i18n('skins.lookupEmpty')))
+    return
+  }
+  busy.value = true
+  status.value = ''
+  savedFolder.value = ''
+  try {
+    const info = await fetchPlayerSkin(nick)
+    const data = info?.data
+    if (!data) throw new Error(i18n('skins.lookupEmpty'))
+    const name = String(info.name || nick)
+    const autoSlim = await detectSlimFromDataUrl(data)
+    skins.value = await saveSkin(name, data, autoSlim)
+    selected.value = skins.value.find((item) => item.name === name) || skins.value[0] || null
+    slim.value = autoSlim
+    lookupNick.value = ''
+    await refreshHeads(skins.value)
+    status.value = i18n('skins.downloaded', { name })
+  } catch (err) {
+    handleError(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function downloadPng() {
+  const data = selected.value?.data || liveSkin.value
+  if (!data) return
+  busy.value = true
+  status.value = ''
+  savedFolder.value = ''
+  try {
+    const title = niceSkinTitle(selected.value?.name || displayNick.value)
+    const saved = await saveSkinPng(title, data)
+    savedFolder.value = saved?.folder || ''
+    status.value = i18n('skins.savedPng', { path: saved?.path || `${title}.png` })
+  } catch (err) {
+    handleError(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+function openSavedFolder() {
+  if (savedFolder.value) openPath(savedFolder.value).catch(handleError)
+}
+
 async function applySelected() {
   if (!canApply.value || !accountId.value) return
   busy.value = true
@@ -289,6 +346,36 @@ async function equipCape(capeId) {
       </div>
       <input ref="fileInput" type="file" accept="image/png,.png" hidden @change="onFile" />
     </header>
+
+    <div class="skin-download-bar">
+      <div class="download-copy">
+        <strong>{{ i18n('skins.downloadTitle') }}</strong>
+        <span>{{ i18n('skins.downloadHint') }}</span>
+      </div>
+      <div class="download-controls">
+        <input
+          v-model="lookupNick"
+          class="download-input"
+          type="text"
+          maxlength="16"
+          autocomplete="off"
+          :placeholder="i18n('skins.downloadPlaceholder')"
+          @keydown.enter="downloadByNick"
+        />
+        <Button :disabled="busy || !lookupNick.trim()" @click="downloadByNick">
+          <DownloadIcon />
+          {{ i18n('skins.downloadByNick') }}
+        </Button>
+        <Button :disabled="busy || !(selected?.data || liveSkin)" @click="downloadPng">
+          <DownloadIcon />
+          {{ i18n('skins.downloadPng') }}
+        </Button>
+        <Button v-if="savedFolder" @click="openSavedFolder">
+          <FolderOpenIcon />
+          {{ i18n('skins.openFolder') }}
+        </Button>
+      </div>
+    </div>
 
     <div class="skins-layout">
       <aside class="wardrobe">
@@ -402,6 +489,67 @@ async function equipCape(capeId) {
   display: flex;
   gap: 0.5rem;
   flex-wrap: wrap;
+}
+
+.skin-download-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--color-button-bg);
+  border-radius: var(--radius-lg, 12px);
+  background: var(--color-raised-bg);
+}
+
+.download-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 12rem;
+
+  strong {
+    color: var(--color-contrast);
+    font-size: 0.95rem;
+  }
+
+  span {
+    color: var(--color-secondary);
+    font-size: 0.8rem;
+  }
+}
+
+.download-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+
+  .btn {
+    gap: 0.4rem;
+  }
+}
+
+.download-input {
+  width: 11.5rem;
+  padding: 0.55rem 0.7rem;
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid var(--color-button-bg) !important;
+  background: var(--color-bg);
+  color: var(--color-contrast);
+  font-size: 0.88rem;
+  outline: none;
+
+  &::placeholder {
+    color: var(--color-secondary);
+    opacity: 0.8;
+  }
+
+  &:focus {
+    border-color: var(--color-brand) !important;
+    box-shadow: 0 0 0 3px var(--color-brand-highlight);
+  }
 }
 
 .skins-layout {

@@ -1,5 +1,5 @@
 <template>
-  <div>
+  <div v-if="version">
     <Card>
       <Breadcrumbs
         :current-title="version.name"
@@ -35,7 +35,7 @@
           Report
         </Button>
         <a
-          :href="versionUrl('mod', route.params.id, route.params.version)"
+          :href="versionUrl(project.project_type || 'mod', project.slug || route.params.id, route.params.version, project.source)"
           rel="external"
           class="btn"
         >
@@ -186,6 +186,12 @@
       </Card>
     </div>
   </div>
+  <div v-else class="version-missing">
+    <Card>
+      <h2>Version not found</h2>
+      <p>This version is not in the loaded version list for this project.</p>
+    </Card>
+  </div>
 </template>
 
 <script setup>
@@ -235,81 +241,101 @@ const props = defineProps({
   },
 })
 
-const version = ref(props.versions.find((version) => version.id === route.params.version))
-breadcrumbs.setName('Version', version.value.name)
+function findVersion() {
+  return props.versions?.find((item) => item.id === route.params.version) || null
+}
+
+const version = ref(findVersion())
+if (version.value) {
+  breadcrumbs.setName('Version', version.value.name || version.value.version_number)
+}
 
 watch(
-  () => props.versions,
+  () => [props.versions, route.params.version],
   async () => {
-    if (route.params.version) {
-      version.value = props.versions.find((version) => version.id === route.params.version)
-      await refreshDisplayDependencies()
-      breadcrumbs.setName('Version', version.value.name)
+    if (!route.params.version) return
+    version.value = findVersion()
+    await refreshDisplayDependencies()
+    if (version.value) {
+      breadcrumbs.setName('Version', version.value.name || version.value.version_number)
     }
   },
 )
 
-const author = computed(() =>
-  props.members ? props.members.find((member) => member.user.id === version.value.author_id) : null,
-)
+const author = computed(() => {
+  if (!props.members || !version.value) return null
+  return (
+    props.members.find(
+      (member) => member.user?.id === version.value.author_id || member.id === version.value.author_id,
+    ) || null
+  )
+})
 
-const displayDependencies = ref({})
+const displayDependencies = ref([])
 
 async function refreshDisplayDependencies() {
+  if (!version.value) {
+    displayDependencies.value = []
+    return
+  }
+  const deps = Array.isArray(version.value.dependencies) ? version.value.dependencies : []
   const projectIds = new Set()
   const versionIds = new Set()
-  if (version.value.dependencies) {
-    for (const dependency of version.value.dependencies) {
-      if (dependency.project_id) {
-        projectIds.add(dependency.project_id)
-      }
-      if (dependency.version_id) {
-        versionIds.add(dependency.version_id)
-      }
+  for (const dependency of deps) {
+    if (dependency.project_id) {
+      projectIds.add(dependency.project_id)
+    }
+    if (dependency.version_id) {
+      versionIds.add(dependency.version_id)
     }
   }
   const [projectDeps, versionDeps] = await Promise.all([
-    get_project_many([...projectIds]),
-    get_version_many([...versionIds]),
+    get_project_many([...projectIds]).catch(() => []),
+    get_version_many([...versionIds]).catch(() => []),
   ])
 
   const dependencies = {
-    projects: projectDeps,
-    versions: versionDeps,
+    projects: projectDeps || [],
+    versions: versionDeps || [],
   }
 
-  displayDependencies.value = version.value.dependencies.map((dependency) => {
-    const version = dependencies.versions.find((obj) => obj.id === dependency.version_id)
-    if (version) {
-      const project = dependencies.projects.find(
-        (obj) => obj.id === version.project_id || obj.id === dependency.project_id,
-      )
-      return {
-        icon: project?.icon_url,
-        title: project?.title || project?.name,
-        subtitle: `Version ${version.version_number} is ${dependency.dependency_type}`,
-        link: `/project/${project.slug}/version/${version.id}`,
-      }
-    } else {
-      const project = dependencies.projects.find((obj) => obj.id === dependency.project_id)
-
-      if (project) {
+  displayDependencies.value = deps
+    .map((dependency) => {
+      const depVersion = dependencies.versions.find((obj) => obj.id === dependency.version_id)
+      if (depVersion) {
+        const project = dependencies.projects.find(
+          (obj) => obj.id === depVersion.project_id || obj.id === dependency.project_id,
+        )
         return {
           icon: project?.icon_url,
-          title: project?.title || project?.name,
-          subtitle: `${dependency.dependency_type}`,
-          link: `/project/${project.slug}`,
+          title: project?.title || project?.name || depVersion.name,
+          subtitle: `Version ${depVersion.version_number || depVersion.name} is ${dependency.dependency_type}`,
+          link:
+            project?.slug || depVersion.project_id
+              ? `/project/${project?.slug || depVersion.project_id}/version/${depVersion.id}`
+              : null,
         }
       } else {
-        return {
-          icon: null,
-          title: dependency.file_name,
-          subtitle: `Added via overrides`,
-          link: null,
+        const project = dependencies.projects.find((obj) => obj.id === dependency.project_id)
+
+        if (project) {
+          return {
+            icon: project?.icon_url,
+            title: project?.title || project?.name,
+            subtitle: `${dependency.dependency_type}`,
+            link: `/project/${project.slug || project.id}`,
+          }
+        } else {
+          return {
+            icon: null,
+            title: dependency.file_name || dependency.project_id || 'Dependency',
+            subtitle: `${dependency.dependency_type || 'required'} (not in catalog)`,
+            link: null,
+          }
         }
       }
-    }
-  })
+    })
+    .filter((dependency) => dependency.title)
 }
 await refreshDisplayDependencies()
 </script>

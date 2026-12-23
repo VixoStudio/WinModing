@@ -9,9 +9,9 @@ export const remoteVersion = ref("");
 export const remoteDownloadUrl = ref("");
 export const latestBetaCommitTruncatedSha = ref("");
 export const latestBetaCommitLink = ref("");
-export const launcherUrl = "https://github.com/vithorixscom-debug/WinModing";
+export const launcherUrl = "https://github.com/VixoStudio/WinModing";
 
-const RELEASES_API = "https://api.github.com/repos/vithorixscom-debug/WinModing/releases";
+const RELEASES_API = "https://api.github.com/repos/VixoStudio/WinModing/releases";
 
 /** Parse "v0.3.2" / "0.3.2-beta" into comparable numeric parts. */
 export function parseVersion(raw) {
@@ -107,7 +107,7 @@ export async function getRemote(showPrompt = false, doInstall = false) {
 export async function getBranches() {
   try {
     const commits = await invoke("catalog_get_json", {
-      url: "https://api.github.com/repos/vithorixscom-debug/WinModing/commits?per_page=1",
+      url: "https://api.github.com/repos/VixoStudio/WinModing/commits?per_page=1",
     }).catch(() => []);
     const head = Array.isArray(commits) && commits[0] ? commits[0] : null;
     if (!head) return;

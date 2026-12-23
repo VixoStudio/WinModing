@@ -12,6 +12,7 @@ import {
   MaximizeIcon,
   RestoreIcon,
   UserIcon,
+  ImageIcon,
 } from '@modrinth/assets'
 import { Button, Notifications } from '@modrinth/ui'
 import { useLoading, useTheming } from '@/store/state'
@@ -288,6 +289,9 @@ async function handleCommand(e) {
           </RouterLink>
           <RouterLink v-tooltip="i18n('nav.skins')" to="/skins" class="btn icon-only collapsed-button">
             <UserIcon />
+          </RouterLink>
+          <RouterLink v-tooltip="i18n('nav.gallery')" to="/gallery" class="btn icon-only collapsed-button">
+            <ImageIcon />
           </RouterLink>
           <Suspense>
             <QuickInstanceSwitcher />

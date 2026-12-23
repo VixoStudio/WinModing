@@ -2,7 +2,11 @@
 
 use crate::error::LauncherError;
 
-pub const USER_AGENT: &str = "WinModing/0.3.2 (https://github.com/vithorixscom-debug/WinModing)";
+pub const USER_AGENT: &str = concat!(
+    "WinModing/",
+    env!("CARGO_PKG_VERSION"),
+    " (https://github.com/VixoStudio/WinModing)"
+);
 
 pub const MODRINTH_API: &str = "https://api.modrinth.com/v2";
 pub const CURSEFORGE_API: &str = "https://api.curseforge.com/v1";
@@ -25,17 +29,22 @@ const TRUSTED_DOWNLOAD_HOSTS: &[&str] = &[
     "launcher.mojang.com",
     "meta.fabricmc.net",
     "maven.fabricmc.net",
+    // Official Fabric / Quilt metadata mirrors listed in *_META_MIRRORS.
+    "mirror.fabricmc.net",
     "meta.quiltmc.org",
     "maven.quiltmc.org",
+    "mirror.quiltmc.org",
     "maven.minecraftforge.net",
     "files.minecraftforge.net",
     "maven.neoforged.net",
+    "mirror.neoforged.net",
     "api.adoptium.net",
     "github.com",
     "api.github.com",
     "objects.githubusercontent.com",
     "release-assets.githubusercontent.com",
     "fill.papermc.io",
+    "fill-data.papermc.io",
     "github-releases.githubusercontent.com",
     "api.modrinth.com",
     "staging-api.modrinth.com",
@@ -62,10 +71,11 @@ const TRUSTED_DOWNLOAD_HOSTS: &[&str] = &[
     "sessionserver.mojang.com",
     "textures.minecraft.net",
     "api.mcsrvstat.us",
-    // Millida rating catalogue icons / uploads (server list logos).
+    // Millida rating catalogue icons / uploads (server list logos) and relays.
     "cdn.millida.trade",
     "media.millida.trade",
     "static.millida.trade",
+    "api.millida.trade",
     // RF mirrors for Minecraft assets/libraries
     "bmclapi2.bangbang93.com",
     "mcapi.sk1er.club",
@@ -103,12 +113,16 @@ const TRUSTED_DOWNLOAD_HOSTS: &[&str] = &[
 /// never become a download source.
 pub fn is_millida_relay(url: &reqwest::Url) -> bool {
     url.host_str()
-        .is_some_and(|host| host.eq_ignore_ascii_case("api.millida.net"))
+        .is_some_and(|host| {
+            host.eq_ignore_ascii_case("api.millida.net")
+                || host.eq_ignore_ascii_case("api.millida.trade")
+        })
         && {
             let path = url.path();
             path.starts_with("/v2/launcher/dl")
                 || path.starts_with("/v2/launcher/mr")
                 || path.starts_with("/v2/launcher/cf")
+                || path.starts_with("/v2/heads/")
                 // Public server recommendations (no auth); path-locked like launcher relays.
                 || path == "/v2/rating/servers"
                 || path.starts_with("/v2/rating/servers/")
@@ -201,7 +215,15 @@ pub const QUILT_LOADER_META_MIRRORS: &[&str] = &[
 /// RF-friendly mirrors for NeoForge maven metadata
 pub const NEOFORGE_MAVEN_METADATA_MIRRORS: &[&str] = &[
     "https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml",
+    "https://bmclapi2.bangbang93.com/maven/net/neoforged/neoforge/maven-metadata.xml",
     "https://mirror.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml",
+];
+
+/// RF-friendly mirrors for Forge maven metadata (authoritative version list)
+pub const FORGE_MAVEN_METADATA_MIRRORS: &[&str] = &[
+    "https://files.minecraftforge.net/net/minecraftforge/forge/maven-metadata.json",
+    "https://bmclapi2.bangbang93.com/maven/net/minecraftforge/forge/maven-metadata.json",
+    "https://maven.minecraftforge.net/net/minecraftforge/forge/maven-metadata.json",
 ];
 
 /// RF-friendly mirrors for Forge promotions
@@ -238,10 +260,10 @@ pub const MC_PROFILE: &str = "https://api.minecraftservices.com/minecraft/profil
 pub const ADOPTIUM_ASSETS: &str = "https://api.adoptium.net/v3/assets/latest";
 
 pub const LAUNCHER_NAME: &str = "WinModing";
-pub const LAUNCHER_VERSION: &str = "0.3.0";
+pub const LAUNCHER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// CurseForge auth header when a key exists. Empty means public mirrors only —
-/// users are never asked to paste an Eternal API key.
+/// users are never asked to paste a third-party API key.
 pub fn curseforge_headers(api_key: &str) -> Vec<(&'static str, &str)> {
     let key = api_key.trim();
     if key.is_empty() {

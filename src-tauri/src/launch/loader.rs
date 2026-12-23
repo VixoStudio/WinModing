@@ -3,10 +3,7 @@ use crate::error::LauncherError;
 use crate::launch::args::{merge_documents, parse_version_document, VersionDocument};
 use crate::net::HttpPool;
 use crate::paths::AppPaths;
-use crate::protocol::{
-    FABRIC_GAME_META, FABRIC_GAME_META_MIRRORS, FABRIC_LOADER_META, FABRIC_LOADER_META_MIRRORS,
-    QUILT_LOADER_META, QUILT_LOADER_META_MIRRORS,
-};
+use crate::protocol::{FABRIC_LOADER_META_MIRRORS, QUILT_LOADER_META_MIRRORS};
 
 #[derive(Debug, Clone, serde::Deserialize)]
 struct FabricLoaderEntry {
@@ -23,6 +20,7 @@ struct FabricLoaderMeta {
 pub async fn resolve_document(
     http: &HttpPool,
     paths: &AppPaths,
+    instance_dir: &std::path::Path,
     game_version: &str,
     loader: LoaderKind,
     loader_version: Option<&str>,
@@ -44,10 +42,22 @@ pub async fn resolve_document(
         LoaderKind::Pomme | LoaderKind::Horizon | LoaderKind::Win => Err(LauncherError::Message(
             "Native clients are not Java launch profiles".into(),
         )),
-        LoaderKind::Forge | LoaderKind::NeoForge => Err(LauncherError::Message(format!(
-            "{} is not installed yet — create a Fabric or Vanilla profile",
-            loader.as_str()
-        ))),
+        LoaderKind::Forge | LoaderKind::NeoForge => {
+            let version = super::modern_loader::ensure_installer(
+                http,
+                paths,
+                instance_dir,
+                game_version,
+                loader,
+                loader_version,
+            )
+            .await?;
+            let json_path = paths.loader_json(loader.as_str(), game_version, &version);
+            let text = tokio::fs::read_to_string(&json_path)
+                .await
+                .map_err(|err| crate::error::io_at(&json_path, err))?;
+            parse_version_document(&text)
+        }
     }
 }
 
@@ -123,6 +133,20 @@ pub async fn resolve_loader_version(
     });
     if let Some(version) = wanted {
         return Ok(version.to_string());
+    }
+    if matches!(loader, LoaderKind::Forge | LoaderKind::NeoForge) {
+        let choices = super::modern_loader::loader_choices(http, loader, game_version).await?;
+        return choices
+            .first()
+            .and_then(|c| c.get("version"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .ok_or_else(|| {
+                LauncherError::Message(format!(
+                    "no {} loader for Minecraft {game_version}",
+                    loader.as_str()
+                ))
+            });
     }
     let meta_urls = match loader {
         LoaderKind::Quilt => QUILT_LOADER_META_MIRRORS,

@@ -215,7 +215,10 @@ pub async fn download_server_jar(
             let download = builds
                 .as_array()
                 .and_then(|items| items.iter().find(|b| b["id"].as_u64() == Some(build)))
-                .and_then(|b| b.pointer("/downloads/server"))
+                .and_then(|b| {
+                    b.pointer("/downloads/server:default")
+                        .or_else(|| b.pointer("/downloads/server"))
+                })
                 .ok_or_else(|| {
                     LauncherError::Message(format!("Paper build {build} has no server download"))
                 })?;
@@ -232,13 +235,30 @@ pub async fn download_server_jar(
             )
         }
         ServerKind::Fabric => {
-            let loader = server
-                .build
-                .as_deref()
-                .filter(|value| !value.is_empty())
-                .unwrap_or("0.16.10");
+            let loader = if let Some(build) = server.build.as_deref().filter(|value| !value.is_empty()) {
+                build.to_string()
+            } else {
+                let entries: Value = http
+                    .get_json(
+                        &format!(
+                            "https://meta.fabricmc.net/v2/versions/loader/{}",
+                            server.game_version
+                        ),
+                        &[],
+                    )
+                    .await
+                    .unwrap_or(Value::Null);
+                entries
+                    .as_array()
+                    .and_then(|items| items.first())
+                    .and_then(|entry| entry.pointer("/loader/version"))
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("0.20.1")
+                    .to_string()
+            };
+            // Fabric installer 1.1.0 is compatible with current loader metadata and Java 21.
             let url = format!(
-                "https://meta.fabricmc.net/v2/versions/loader/{}/{}/1.0.1/server/jar",
+                "https://meta.fabricmc.net/v2/versions/loader/{}/{}/1.1.0/server/jar",
                 server.game_version, loader
             );
             (url, None)
@@ -261,6 +281,7 @@ pub async fn start_server(
     paths: &AppPaths,
     server: &LocalServer,
     log_tx: mpsc::Sender<ServerLogLine>,
+    java_path: &str,
 ) -> Result<u32, LauncherError> {
     if !crate::domain::instance_id_is_safe(&server.id) {
         return Err(LauncherError::Message(
@@ -294,13 +315,30 @@ pub async fn start_server(
     tokio::fs::write(dir.join("eula.txt"), "eula=true\n")
         .await
         .map_err(|e| io_at(dir.join("eula.txt"), e))?;
-    let mut command = Command::new("java");
+    let props_path = dir.join("server.properties");
+    let mut props = tokio::fs::read_to_string(&props_path).await.unwrap_or_default();
+    let port_line = format!("server-port={}", server.port);
+    if let Some(index) = props.lines().position(|line| line.starts_with("server-port=")) {
+        let mut lines: Vec<String> = props.lines().map(str::to_string).collect();
+        lines[index] = port_line;
+        props = lines.join("\n") + "\n";
+    } else {
+        if !props.is_empty() && !props.ends_with('\n') {
+            props.push('\n');
+        }
+        props.push_str(&port_line);
+        props.push('\n');
+    }
+    tokio::fs::write(&props_path, props)
+        .await
+        .map_err(|e| io_at(&props_path, e))?;
+    let mut command = Command::new(java_path);
     command
         .current_dir(&dir)
-        .args(["-jar", jar.to_string_lossy().as_ref(), "nogui"])
+        .args(["-Dfile.encoding=UTF-8", "-jar", jar.to_string_lossy().as_ref(), "nogui"])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
-        .stdin(std::process::Stdio::null());
+        .stdin(std::process::Stdio::piped());
     #[cfg(windows)]
     command.creation_flags(0x08000000);
     let mut child = command.spawn().map_err(|e| io_at("java", e))?;

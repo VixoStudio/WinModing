@@ -26,7 +26,9 @@ jobs:
           workspaces: src-tauri
 
       - name: Install frontend
-        run: npm ci --legacy-peer-deps
+        run: |
+          npm ci --legacy-peer-deps
+          npm ci --prefix winmoding-ui
 
       - name: Install Tauri CLI
         run: npm install --save-dev --legacy-peer-deps @tauri-apps/cli
@@ -37,6 +39,8 @@ jobs:
       - name: Upload to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: src-tauri/target/release/bundle/nsis/*
+          files: |
+            src-tauri/target/release/WinModing.exe
+            src-tauri/target/release/bundle/nsis/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

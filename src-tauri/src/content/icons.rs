@@ -1,5 +1,10 @@
 use base64::Engine;
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::Read;
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+use std::time::UNIX_EPOCH;
 
 use crate::error::{io_at, LauncherError};
 
@@ -103,6 +108,256 @@ pub fn assign_random_icon(root: &Path) -> Result<String, LauncherError> {
     }
     write_options(root, &extra)?;
     Ok(dest.display().to_string())
+}
+
+fn mod_icon_cache() -> &'static Mutex<HashMap<String, (u64, u64, Option<String>)>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, (u64, u64, Option<String>)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn image_data_url(bytes: &[u8], hint: &str) -> Option<String> {
+    if bytes.is_empty() || bytes.len() > 1024 * 1024 {
+        return None;
+    }
+    let mime = if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        "image/png"
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "image/jpeg"
+    } else if bytes.starts_with(b"GIF8") {
+        "image/gif"
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else if hint.to_ascii_lowercase().ends_with(".svg") {
+        let head = String::from_utf8_lossy(&bytes[..bytes.len().min(512)]).to_ascii_lowercase();
+        if head.contains("<svg") {
+            "image/svg+xml"
+        } else {
+            return None;
+        }
+    } else {
+        return None;
+    };
+    Some(format!(
+        "data:{mime};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    ))
+}
+
+fn pick_icon_value(value: &serde_json::Value) -> Option<String> {
+    match value {
+        serde_json::Value::String(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty()
+                || trimmed.starts_with("http://")
+                || trimmed.starts_with("https://")
+                || trimmed.starts_with("data:")
+            {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        serde_json::Value::Array(items) => items.iter().find_map(pick_icon_value),
+        serde_json::Value::Object(map) => {
+            let mut entries: Vec<(&String, &serde_json::Value)> = map.iter().collect();
+            entries.sort_by_key(|(key, _)| std::cmp::Reverse(key.parse::<u32>().unwrap_or(0)));
+            entries.into_iter().find_map(|(_, item)| pick_icon_value(item))
+        }
+        _ => None,
+    }
+}
+
+fn json_icon_field(text: &str, pointers: &[&str]) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    for pointer in pointers {
+        let target = if pointer.is_empty() {
+            Some(&value)
+        } else {
+            value.pointer(pointer)
+        };
+        if let Some(path) = target.and_then(pick_icon_value) {
+            return Some(path);
+        }
+    }
+    // Forge 1.12 `mcmod.info`: array of mods (or `{ modList: [...] }`).
+    let list = value
+        .get("modList")
+        .and_then(|item| item.as_array())
+        .or_else(|| value.as_array());
+    if let Some(items) = list {
+        for item in items {
+            if let Some(logo) = item
+                .get("logoFile")
+                .and_then(|item| item.as_str())
+                .map(str::trim)
+                .filter(|item| {
+                    !item.is_empty()
+                        && !item.starts_with("http://")
+                        && !item.starts_with("https://")
+                })
+            {
+                return Some(logo.to_string());
+            }
+            if let Some(icon) = item.get("icon").and_then(pick_icon_value) {
+                return Some(icon);
+            }
+        }
+    }
+    None
+}
+
+fn toml_logo_file(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let trimmed = line.split('#').next().unwrap_or("").trim();
+        let Some(rest) = trimmed.strip_prefix("logoFile") else {
+            continue;
+        };
+        let Some(rest) = rest.trim_start().strip_prefix('=') else {
+            continue;
+        };
+        let raw = rest.trim();
+        let value = if (raw.starts_with('"') && raw.ends_with('"') && raw.len() >= 2)
+            || (raw.starts_with('\'') && raw.ends_with('\'') && raw.len() >= 2)
+        {
+            &raw[1..raw.len() - 1]
+        } else {
+            raw
+        }
+        .trim();
+        if !value.is_empty()
+            && !value.starts_with("http://")
+            && !value.starts_with("https://")
+        {
+            return Some(value.to_string());
+        }
+    }
+    None
+}
+
+fn zip_text(zip: &mut zip::ZipArchive<File>, name: &str) -> Option<String> {
+    let mut entry = zip.by_name(name).ok()?;
+    if entry.is_dir() || entry.size() == 0 || entry.size() > 2 * 1024 * 1024 {
+        return None;
+    }
+    let mut text = String::new();
+    entry.read_to_string(&mut text).ok()?;
+    Some(text)
+}
+
+fn zip_has(zip: &mut zip::ZipArchive<File>, name: &str) -> bool {
+    zip.by_name(name)
+        .ok()
+        .is_some_and(|entry| !entry.is_dir() && entry.size() > 0 && entry.size() <= 1024 * 1024)
+}
+
+fn discover_mod_icon_path(zip: &mut zip::ZipArchive<File>) -> Option<String> {
+    if let Some(text) = zip_text(zip, "fabric.mod.json") {
+        if let Some(path) = json_icon_field(&text, &["/icon"]) {
+            return Some(path);
+        }
+    }
+    if let Some(text) = zip_text(zip, "quilt.mod.json") {
+        if let Some(path) = json_icon_field(
+            &text,
+            &["/quilt_loader/icon", "/icon", "/quilt_loader/metadata/icon"],
+        ) {
+            return Some(path);
+        }
+    }
+    for toml in ["META-INF/neoforge.mods.toml", "META-INF/mods.toml"] {
+        if let Some(text) = zip_text(zip, toml) {
+            if let Some(path) = toml_logo_file(&text) {
+                return Some(path);
+            }
+        }
+    }
+    if let Some(text) = zip_text(zip, "mcmod.info") {
+        if let Some(path) = json_icon_field(&text, &[]) {
+            return Some(path);
+        }
+    }
+    for fallback in ["pack.png", "icon.png", "logo.png", "modicon.png"] {
+        if zip_has(zip, fallback) {
+            return Some(fallback.to_string());
+        }
+    }
+    None
+}
+
+fn zip_icon_bytes(
+    zip: &mut zip::ZipArchive<File>,
+    icon_path: &str,
+) -> Option<(Vec<u8>, String)> {
+    let cleaned = icon_path
+        .trim()
+        .trim_start_matches('/')
+        .replace('\\', "/");
+    if cleaned.is_empty() || cleaned.contains("..") {
+        return None;
+    }
+    if let Ok(mut entry) = zip.by_name(&cleaned) {
+        if !entry.is_dir() && entry.size() > 0 && entry.size() <= 1024 * 1024 {
+            let mut bytes = Vec::with_capacity(entry.size() as usize);
+            entry.read_to_end(&mut bytes).ok()?;
+            return Some((bytes, cleaned));
+        }
+        return None;
+    }
+    // Some jars differ in letter case between metadata and entry name.
+    let lower = cleaned.to_ascii_lowercase();
+    let names: Vec<String> = (0..zip.len())
+        .filter_map(|index| zip.by_index(index).ok().map(|entry| entry.name().to_string()))
+        .collect();
+    let actual = names
+        .into_iter()
+        .find(|name| name.to_ascii_lowercase() == lower)?;
+    let mut entry = zip.by_name(&actual).ok()?;
+    if entry.is_dir() || entry.size() == 0 || entry.size() > 1024 * 1024 {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(entry.size() as usize);
+    entry.read_to_end(&mut bytes).ok()?;
+    Some((bytes, actual))
+}
+
+fn extract_mod_icon(jar_path: &Path) -> Option<String> {
+    let file = File::open(jar_path).ok()?;
+    let mut zip = zip::ZipArchive::new(file).ok()?;
+    let icon_path = discover_mod_icon_path(&mut zip)?;
+    let (bytes, hint) = zip_icon_bytes(&mut zip, &icon_path)?;
+    image_data_url(&bytes, &hint)
+}
+
+/// Extract a Fabric/Quilt/Forge mod icon from a local jar (cached by mtime/size).
+pub fn mod_jar_icon_data_url(jar_path: &Path) -> Option<String> {
+    let meta = std::fs::metadata(jar_path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    let size = meta.len();
+    let key = jar_path.to_string_lossy().to_string();
+    if let Ok(cache) = mod_icon_cache().lock() {
+        if let Some((cached_mtime, cached_size, url)) = cache.get(&key) {
+            if *cached_mtime == mtime && *cached_size == size {
+                return url.clone();
+            }
+        }
+    }
+    let result = extract_mod_icon(jar_path).filter(|url| image_data_url_ok(url));
+    if let Ok(mut cache) = mod_icon_cache().lock() {
+        cache.insert(key, (mtime, size, result.clone()));
+    }
+    result
+}
+
+fn image_data_url_ok(url: &str) -> bool {
+    url.starts_with("data:image/") && url.len() <= 2 * 1024 * 1024
 }
 
 #[cfg(test)]

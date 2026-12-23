@@ -20,6 +20,14 @@ export async function fetchSkinUrl(url) {
   return invoke('fetch_skin_url', { url })
 }
 
+export async function fetchPlayerSkin(nickname) {
+  return invoke('fetch_player_skin', { nickname: String(nickname || '').trim() })
+}
+
+export async function saveSkinPng(name, data) {
+  return invoke('save_skin_png', { name: String(name || 'skin'), data: String(data || '') })
+}
+
 export async function msSkinProfile(accountId) {
   return invoke('ms_skin_profile', { accountId })
 }

@@ -134,6 +134,12 @@ pub async fn start_local_server(
         ));
     }
     let server = stored;
+    let major = server_java_major(&server.game_version);
+    let runtimes = crate::java::detect_java_runtimes().await?;
+    let runtime = match crate::java::select_runtime(&runtimes, major) {
+        Ok(found) => found,
+        Err(_) => crate::java::install_adoptium(&state.http, &state.paths, major).await?,
+    };
     let (tx, mut rx) = tokio::sync::mpsc::channel(256);
     let handle = app.clone();
     tokio::spawn(async move {
@@ -141,7 +147,27 @@ pub async fn start_local_server(
             let _ = handle.emit("local-server-log", line);
         }
     });
-    servers::start_server(&state.servers, &state.paths, &server, tx).await
+    servers::start_server(&state.servers, &state.paths, &server, tx, &runtime.path).await
+}
+
+fn server_java_major(game_version: &str) -> u32 {
+    let mut parts = game_version
+        .split(|ch: char| !ch.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .filter_map(|part| part.parse::<u32>().ok());
+    let first = parts.next().unwrap_or(1);
+    if first > 1 {
+        return 21;
+    }
+    let minor = parts.next().unwrap_or(0);
+    let patch = parts.next().unwrap_or(0);
+    if minor > 20 || (minor == 20 && patch >= 5) {
+        21
+    } else if minor >= 18 {
+        17
+    } else {
+        8
+    }
 }
 
 #[tauri::command]

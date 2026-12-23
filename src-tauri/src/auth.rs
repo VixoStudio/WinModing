@@ -59,6 +59,7 @@ pub fn offline_account(username: &str) -> Result<StoredAccount, LauncherError> {
         access_token: "0".into(),
         refresh_token: None,
         expires_unix: None,
+        xuid: None,
     })
 }
 
@@ -296,11 +297,48 @@ pub async fn login_microsoft_device(
     exchange_xbox(&routed, token, true).await
 }
 
-/// Refresh a device-code / AAD Microsoft session using the stored refresh_token.
-pub async fn refresh_microsoft(
+fn ms_token_from_response(
+    poll: &serde_json::Value,
+    previous_refresh: &str,
+    fallback_error: &str,
+) -> Result<MsToken, LauncherError> {
+    if let Some(err) = poll.get("error").and_then(|v| v.as_str()) {
+        let desc = poll
+            .get("error_description")
+            .and_then(|v| v.as_str())
+            .unwrap_or(err);
+        return Err(LauncherError::Auth {
+            reason: format!("{fallback_error} ({err}: {desc})"),
+        });
+    }
+    let access = poll
+        .get("access_token")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| LauncherError::Auth {
+            reason: format!("{fallback_error} (no access_token)"),
+        })?
+        .to_string();
+    let refresh = poll
+        .get("refresh_token")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .or_else(|| Some(previous_refresh.to_string()));
+    let expires_in = poll
+        .get("expires_in")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(3600);
+    Ok(MsToken {
+        access_token: access,
+        refresh_token: refresh,
+        expires_in,
+    })
+}
+
+/// Refresh a device-code / AAD v2 Microsoft session (Azure public client).
+async fn refresh_microsoft_aad(
     http: &HttpPool,
     refresh_token: &str,
-) -> Result<StoredAccount, LauncherError> {
+) -> Result<MsToken, LauncherError> {
     let client_id = ms_device_client_id();
     let poll = http
         .post_form_value(
@@ -313,45 +351,57 @@ pub async fn refresh_microsoft(
             ],
         )
         .await?;
-    if let Some(err) = poll.get("error").and_then(|v| v.as_str()) {
-        let desc = poll
-            .get("error_description")
-            .and_then(|v| v.as_str())
-            .unwrap_or(err);
-        return Err(LauncherError::Auth {
-            reason: format!("Microsoft session expired — sign in again ({desc})"),
-        });
-    }
-    let access = poll
-        .get("access_token")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| LauncherError::Auth {
-            reason: "Microsoft refresh did not return a token".into(),
-        })?
-        .to_string();
-    let refresh = poll
-        .get("refresh_token")
-        .and_then(|v| v.as_str())
-        .map(str::to_string)
-        .or_else(|| Some(refresh_token.to_string()));
-    let expires_in = poll
-        .get("expires_in")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(3600);
+    ms_token_from_response(&poll, refresh_token, "Microsoft AAD refresh failed")
+}
+
+/// Refresh a session issued by the public Xbox Live client (`00000000402b5328`,
+/// login.live.com). Accounts created with this flow store a refresh token that
+/// the AAD endpoint rejects, so it needs the live.com endpoint and MBI_SSL scope.
+async fn refresh_microsoft_live(
+    http: &HttpPool,
+    refresh_token: &str,
+) -> Result<MsToken, LauncherError> {
+    let poll = http
+        .post_form_value(
+            MS_TOKEN,
+            &[
+                ("client_id", MS_XBOX_PUBLIC_CLIENT),
+                ("refresh_token", refresh_token),
+                ("grant_type", "refresh_token"),
+                ("redirect_uri", MS_DESKTOP_REDIRECT),
+                ("scope", "service::user.auth.xboxlive.com::MBI_SSL"),
+            ],
+        )
+        .await?;
+    ms_token_from_response(&poll, refresh_token, "Microsoft Live refresh failed")
+}
+
+/// Refresh a Microsoft session using the stored refresh_token. Supports both
+/// login flows used by the launcher: device-code (AAD v2) and the public Xbox
+/// Live client.
+pub async fn refresh_microsoft(
+    http: &HttpPool,
+    refresh_token: &str,
+) -> Result<StoredAccount, LauncherError> {
+    let token = match refresh_microsoft_aad(http, refresh_token).await {
+        Ok(token) => token,
+        Err(aad_err) => match refresh_microsoft_live(http, refresh_token).await {
+            Ok(token) => token,
+            Err(live_err) => {
+                log::warn!("Microsoft refresh failed: AAD: {aad_err}; Live: {live_err}");
+                return Err(LauncherError::Auth {
+                    reason: format!(
+                        "Microsoft session expired — sign in again ({aad_err}; {live_err})"
+                    ),
+                });
+            }
+        },
+    };
     let routed = http
         .refresh_proxies_auth()
         .or_else(|_| HttpPool::for_auth())
         .unwrap_or_else(|_| http.clone());
-    exchange_xbox(
-        &routed,
-        MsToken {
-            access_token: access,
-            refresh_token: refresh,
-            expires_in,
-        },
-        true,
-    )
-    .await
+    exchange_xbox(&routed, token, true).await
 }
 
 /// Keep a Microsoft account usable: refresh when close to expiry.
@@ -534,10 +584,11 @@ pub async fn login_ely(
         access_token,
         refresh_token: None,
         expires_unix: None,
+        xuid: None,
     })
 }
 
-fn dashed_uuid(id: &str) -> String {
+pub(crate) fn dashed_uuid(id: &str) -> String {
     let hex: String = id.chars().filter(|ch| *ch != '-').collect();
     if hex.len() == 32 {
         format!(
@@ -640,6 +691,45 @@ async fn exchange_xbox_once(
             },
         )
         .await?;
+    let mut xuid = xsts
+        .display_claims
+        .xui
+        .first()
+        .and_then(|claim| claim.xid.clone())
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    if xuid.is_none() {
+        // `rp://api.minecraftservices.com/` XSTS tokens usually carry only the
+        // user hash. The general Xbox relying party returns the account's XUID
+        // (`xid`), which the official launcher passes via `--xuid`.
+        match http
+            .post_json::<XboxResponse>(
+                XSTS_AUTHORIZE,
+                &XstsRequest {
+                    properties: XstsProperties {
+                        sandbox_id: "RETAIL",
+                        user_tokens: vec![xbl.token.clone()],
+                    },
+                    relying_party: "http://xboxlive.com",
+                    token_type: "JWT",
+                },
+            )
+            .await
+        {
+            Ok(profile_xsts) => {
+                xuid = profile_xsts
+                    .display_claims
+                    .xui
+                    .first()
+                    .and_then(|claim| claim.xid.clone())
+                    .map(|value| value.trim().to_string())
+                    .filter(|value| !value.is_empty());
+            }
+            Err(err) => {
+                log::warn!("Xbox profile XSTS request failed while reading xuid: {err}");
+            }
+        }
+    }
     let identity = format!("XBL3.0 x={uhs};{}", xsts.token);
     let minecraft = post_minecraft_login(http, &identity).await?;
     let bearer = format!("Bearer {}", minecraft.access_token);
@@ -658,6 +748,7 @@ async fn exchange_xbox_once(
         access_token: minecraft.access_token,
         refresh_token: token.refresh_token.clone(),
         expires_unix: Some(expires as i64),
+        xuid,
     })
 }
 
@@ -827,6 +918,8 @@ struct DisplayClaims {
 #[derive(Deserialize)]
 struct XuiClaim {
     uhs: String,
+    #[serde(default)]
+    xid: Option<String>,
 }
 
 #[derive(Serialize)]

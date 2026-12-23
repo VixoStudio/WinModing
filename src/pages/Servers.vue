@@ -9,9 +9,9 @@ import { handleError } from '@/store/notifications.js'
 import { list, run, edit } from '@/helpers/profile.js'
 import { listRecommendedServers, serverStatus } from '@/helpers/servers.js'
 import { mediaSrc } from '@/helpers/media.js'
-import { t as translate, useI18n } from '@/helpers/i18n.js'
+import { t as translate } from '@/helpers/i18n.js'
 
-const { t: i18n } = useI18n()
+const i18n = translate
 const route = useRoute()
 const router = useRouter()
 const routeInstanceId = computed(() => (route.params.id ? String(route.params.id) : ''))

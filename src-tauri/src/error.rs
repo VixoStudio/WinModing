@@ -94,15 +94,17 @@ impl LauncherError {
 
     pub fn should_try_mirror(&self) -> bool {
         match self {
-            Self::Network { .. } | Self::NetworkInterrupted { .. } | Self::RateLimited { .. } => {
-                true
-            }
+            Self::Network { .. }
+            | Self::NetworkInterrupted { .. }
+            | Self::RateLimited { .. }
+            | Self::HashMismatch { .. } => true,
             Self::Message(text) => text.contains("network request"),
             Self::Provider { status, .. } => {
                 // Include 404/410 so CDN host swaps (cdn ↔ cdn-alt, forgecdn mirrors) can run.
                 matches!(
                     *status,
-                    0 | 401
+                    0 | 400
+                        | 401
                         | 403
                         | 404
                         | 408

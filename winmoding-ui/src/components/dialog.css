@@ -1,0 +1,31 @@
+/* WinModing: custom in-app dialogs (no native Windows/browser alerts). */
+.wm-dialog-overlay {
+  position: fixed; inset: 0; z-index: 5000;
+  display: flex; align-items: center; justify-content: center; padding: 24px;
+  background: rgba(3, 8, 5, 0.62);
+  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+  animation: wm-dialog-fade .18s ease;
+}
+@keyframes wm-dialog-fade { from { opacity: 0; } to { opacity: 1; } }
+.wm-dialog {
+  width: min(440px, 92vw);
+  padding: 22px 24px 18px;
+  border-radius: 22px;
+  border: 1.5px solid var(--glass-border-strong);
+  background: color-mix(in srgb, var(--accent) 8%, #08120c);
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(var(--ink-rgb), 0.08);
+  animation: wm-dialog-pop .24s cubic-bezier(.22, 1.35, .36, 1);
+}
+@keyframes wm-dialog-pop { from { opacity: 0; transform: translateY(10px) scale(.96); } to { opacity: 1; transform: translateY(0) scale(1); } }
+.wm-dialog-title { font-family: var(--font-display); font-size: 17px; font-weight: 700; color: var(--text); margin-bottom: 8px; }
+.wm-dialog.danger .wm-dialog-title { color: #ff9a9e; }
+.wm-dialog-message { font-size: 13.5px; line-height: 1.5; color: var(--text-dim); white-space: pre-wrap; overflow-wrap: anywhere; }
+.wm-dialog-input {
+  width: 100%; margin-top: 14px; padding: 11px 13px; border-radius: 12px;
+  border: 1.5px solid var(--glass-border); background: rgba(var(--shade-rgb), 0.28);
+  color: var(--text); font-family: inherit; font-size: 14px; outline: none;
+}
+.wm-dialog-input:focus { border-color: var(--accent-light); box-shadow: 0 0 0 3px rgba(var(--accent-rgb), .2); }
+.wm-dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
+.wm-dialog-actions .btn { min-width: 96px; justify-content: center; }
+.wm-dialog-confirm.danger { background: #e5484d !important; border-color: #e5484d !important; color: #fff !important; }

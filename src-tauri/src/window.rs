@@ -58,28 +58,28 @@ pub fn open_with_os(target: &str) -> Result<(), LauncherError> {
     }
     #[cfg(windows)]
     {
-        let is_url = target.starts_with("http://")
-            || target.starts_with("https://")
-            || target.starts_with("mailto:");
-        let mut command = if is_url {
-            let mut cmd = std::process::Command::new("rundll32");
-            cmd.arg("url.dll,FileProtocolHandler").arg(target);
-            cmd
-        } else {
-            let mut cmd = std::process::Command::new("explorer");
-            cmd.arg(target);
-            cmd
-        };
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x0800_0000);
+        let lower = target.to_ascii_lowercase();
+        if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:") {
+            // Only these schemes reach the protocol handler. Anything else
+            // (`search-ms:`, `ms-settings:`, `ms-msdt:`…) is treated as a file
+            // path below and never runs as a registered protocol command.
+            let mut command = std::process::Command::new("rundll32");
+            command.arg("url.dll,FileProtocolHandler").arg(target);
+            return spawn_hidden(command, target);
         }
-        command
-            .spawn()
-            .map(|_| ())
-            .map_err(|err| io_at(target, err))?;
-        Ok(())
+        if target.contains("://") {
+            return Err(LauncherError::Message(format!(
+                "unsupported link scheme: {target}"
+            )));
+        }
+        if !std::path::Path::new(target).exists() {
+            return Err(LauncherError::Message(format!(
+                "path was not found: {target}"
+            )));
+        }
+        let mut command = std::process::Command::new("explorer");
+        command.arg(target);
+        spawn_hidden(command, target)
     }
     #[cfg(not(windows))]
     {
@@ -90,4 +90,17 @@ pub fn open_with_os(target: &str) -> Result<(), LauncherError> {
             .map_err(|err| io_at(target, err))?;
         Ok(())
     }
+}
+
+#[cfg(windows)]
+fn spawn_hidden(
+    mut command: std::process::Command,
+    target: &str,
+) -> Result<(), LauncherError> {
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(0x0800_0000);
+    command
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| io_at(target, err))
 }

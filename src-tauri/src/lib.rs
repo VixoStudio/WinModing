@@ -14,6 +14,7 @@ mod discord;
 mod domain;
 mod error;
 mod facegen;
+mod gallery;
 mod hashutil;
 mod java;
 mod launch;
@@ -62,11 +63,32 @@ pub fn run() {
                 }
             }
             crate::discord::start();
+            crate::discord::set_launcher();
             app.manage(state);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             commands::drag_window,
+            commands::wm_window_minimize,
+            commands::wm_window_maximize_toggle,
+            commands::wm_window_is_maximized,
+            commands::wm_window_close,
+            commands::wm_instance_size,
+            commands::wm_loader_choices,
+            commands::wm_list_dir,
+            commands::wm_read_text_file,
+            commands::wm_write_text_file,
+            commands::wm_write_instance_file,
+            commands::wm_create_dir,
+            commands::wm_rename,
+            commands::wm_remove,
+            commands::wm_write_binary_file,
+            commands::wm_copy_dir,
+            commands::wm_instance_worlds,
+            commands::wm_overview,
+            commands::wm_browse,
+            commands::wm_read_file_chunk,
+            commands::wm_import_world,
             commands::open_external,
             commands::install_launcher_update,
             commands::search_catalog,
@@ -75,6 +97,14 @@ pub fn run() {
             commands::save_catalog_download,
             commands::list_saved_catalog,
             commands::open_downloads_folder,
+            commands::purge_cache,
+            commands::install_modpack,
+            commands::install_modpack_file,
+            commands::list_pack_export_candidates,
+            commands::export_modpack,
+            commands::import_default_launcher_path,
+            commands::import_list_instances,
+            commands::import_instance_from_launcher,
             commands::list_instances,
             commands::move_instance,
             commands::create_instance,
@@ -88,6 +118,7 @@ pub fn run() {
             commands::detect_java,
             commands::install_java,
             commands::install_game,
+            commands::discord_set_account,
             commands::launch_game,
             commands::stop_game,
             commands::login_offline,
@@ -123,6 +154,8 @@ pub fn run() {
             commands::get_max_memory,
             commands::discord_set_idle,
             commands::pick_path,
+commands::wm_cloud_get,
+commands::wm_cloud_put,
             commands::save_instance_icon_png,
             commands::list_icon_gallery,
             commands::read_image_data_url,
@@ -144,11 +177,15 @@ pub fn run() {
             commands::launch_native_client,
             commands::native_client_exited,
             commands::native_client_kill,
+            commands::list_screenshots,
+            commands::delete_screenshot,
             commands::list_skins,
             commands::save_skin,
             commands::delete_skin,
             commands::set_skin_slim,
             commands::fetch_skin_url,
+            commands::fetch_player_skin,
+            commands::save_skin_png,
             commands::ms_skin_profile,
             commands::ms_apply_skin,
             commands::ms_set_cape,

@@ -36,14 +36,20 @@ export function prettyVersion(value) {
   return noExt
 }
 
+function normalizeCatalogKey(value) {
+  return String(value || "")
+    .trim()
+    .toLowerCase()
+    .replace(/^cf-/, "")
+}
+
 export function updateMatchesProject(item, project) {
-  const pid = String(item.projectId || item.project_id || "").toLowerCase()
+  const pid = normalizeCatalogKey(item.projectId || item.project_id || "")
   if (!pid) return false
   const file = String(project.file_name || project.path || "").split(/[\\/]/).pop()
   const candidates = [project.id, project.slug, file, stemName(file), stemName(project.name)]
-  return candidates.some(
-    (value) =>
-      !!value &&
-      (String(value).toLowerCase() === pid || stemName(value) === stemName(pid)),
-  )
+  return candidates.some((value) => {
+    const key = normalizeCatalogKey(value)
+    return !!key && (key === pid || stemName(key) === stemName(pid))
+  })
 }
