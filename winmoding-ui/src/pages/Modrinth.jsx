@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import {
-  GlobeIcon, UserIcon, RefreshIcon, ExternalLinkIcon, LogOutIcon, HeartIcon, DownloadIcon, CheckIcon,
+  GlobeIcon, UserIcon, RefreshIcon, ExternalLinkIcon, LogOutIcon, DownloadIcon, CheckIcon, ModrinthIcon,
 } from '../components/Icons.jsx';
 import './modrinth-page.css';
 
 const TOKEN_KEY = 'winmoding.modrinthToken';
 const RECENT_KEY = 'winmoding.modrinthRecent';
+const LAUNCHER_PORT = 38472;
 const readRecent = () => {
   try { const v = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]'); return Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []; } catch { return []; }
 };
@@ -90,6 +91,8 @@ export default function Modrinth({ instances = [] }) {
   const [me, setMe] = useState(null);
   const [meBusy, setMeBusy] = useState(false);
   const [meError, setMeError] = useState(null);
+  const [launchBusy, setLaunchBusy] = useState(false);
+  const [launchError, setLaunchError] = useState(null);
   const [meProjects, setMeProjects] = useState([]);
   const [meProjectsLoading, setMeProjectsLoading] = useState(false);
 
@@ -127,8 +130,12 @@ export default function Modrinth({ instances = [] }) {
     setMeBusy(false);
     if (!res?.ok) {
       setMe(null);
-      setMeError(res?.status === 401 ? 'Токен не подошёл. Проверьте, что он скопирован целиком и не отозван.' : (res?.error || 'Не удалось войти в Modrinth'));
+      setMeError(res?.status === 401 ? 'Сессия Modrinth истекла — войдите заново.' : (res?.error || 'Не удалось войти в Modrinth'));
       return;
+    }
+    if (res.token && res.token !== useToken) {
+      try { localStorage.setItem(TOKEN_KEY, res.token); } catch { /* ignore */ }
+      setToken(res.token);
     }
     setMe(res.user);
     setMeProjects([]);
@@ -141,7 +148,7 @@ export default function Modrinth({ instances = [] }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  async function login(e) {
+  async function loginPat(e) {
     e?.preventDefault?.();
     const value = tokenDraft.trim();
     if (!value || meBusy) return;
@@ -155,6 +162,23 @@ export default function Modrinth({ instances = [] }) {
     try { localStorage.setItem(TOKEN_KEY, value); } catch { /* private mode */ }
     setToken(value);
     setTokenDraft('');
+    setMe(res.user);
+    setMeProjects([]);
+    loadProjectsFor(res.user, setMeProjects, setMeProjectsLoading, () => {});
+  }
+
+  async function loginOfficial(e) {
+    e?.preventDefault?.();
+    if (launchBusy) return;
+    setLaunchBusy(true); setLaunchError(null);
+    const res = await window.api.modrinth.launcherLogin({ port: LAUNCHER_PORT }).catch((err) => ({ ok: false, error: String(err) }));
+    setLaunchBusy(false);
+    if (!res?.ok) {
+      setLaunchError(res?.error || 'Не удалось войти через Modrinth');
+      return;
+    }
+    try { localStorage.setItem(TOKEN_KEY, res.token); } catch { /* private mode */ }
+    setToken(res.token);
     setMe(res.user);
     setMeProjects([]);
     loadProjectsFor(res.user, setMeProjects, setMeProjectsLoading, () => {});
@@ -202,7 +226,7 @@ export default function Modrinth({ instances = [] }) {
       <div className="mr-grid">
         <section className="mr-card mr-account">
           <div className="mr-card-head">
-            <span className="mr-card-title"><GlobeIcon width={17} height={17} /> Мой аккаунт Modrinth</span>
+            <span className="mr-card-title"><ModrinthIcon width={17} height={17} /> Мой аккаунт Modrinth</span>
             {me && <span className="mr-badge mr-badge-ok"><CheckIcon width={12} height={12} /> Вход выполнен</span>}
           </div>
           {me ? (
@@ -213,28 +237,42 @@ export default function Modrinth({ instances = [] }) {
               </div>
             </>
           ) : (
-            <form className="mr-login" onSubmit={login}>
-              <p className="mr-text">
-                Войдите по <strong>Personal Access Token</strong> из настроек Modrinth — токен хранится только на этом компьютере.
-              </p>
-              <div className="mr-login-row">
-                <input
-                  type="password"
-                  value={tokenDraft}
-                  onChange={(e) => setTokenDraft(e.target.value)}
-                  placeholder="mrp_…"
-                  autoComplete="off"
-                  aria-label="Personal Access Token Modrinth"
-                />
-                <button type="submit" className="btn btn-primary" disabled={meBusy || !tokenDraft.trim()}>
-                  {meBusy ? 'Проверка…' : 'Войти'}
+            <>
+              <form className="mr-login" onSubmit={loginOfficial}>
+                <p className="mr-text">
+                  Нажмите кнопку — откроется сайт <strong>modrinth.com</strong>, войдите в свой аккаунт, и лаунчер подключится автоматически.
+                </p>
+                <button type="submit" className="btn btn-primary mr-login-main" disabled={launchBusy}>
+                  {launchBusy ? 'Ожидание входа в браузере…' : 'Войти через Modrinth'}
                 </button>
-              </div>
-              <div className="mr-hint">
-                Где взять: <button type="button" className="mr-link" onClick={() => openExternal('https://modrinth.com/settings/account')}>modrinth.com → Настройки → Personal access tokens</button>.
-              </div>
-              {meError && <div className="mr-error">{meError}</div>}
-            </form>
+                <div className="mr-hint">
+                  Это официальный вход Modrinth для лаунчеров: после входа вкладка сама вернёт вас в WinModing.
+                </div>
+                {launchError && <div className="mr-error">{launchError}</div>}
+              </form>
+              <details className="mr-pat">
+                <summary>Другой способ: Personal Access Token</summary>
+                <form className="mr-login" onSubmit={loginPat}>
+                  <div className="mr-login-row">
+                    <input
+                      type="password"
+                      value={tokenDraft}
+                      onChange={(e) => setTokenDraft(e.target.value)}
+                      placeholder="mrp_…"
+                      autoComplete="off"
+                      aria-label="Personal Access Token Modrinth"
+                    />
+                    <button type="submit" className="btn" disabled={meBusy || !tokenDraft.trim()}>
+                      {meBusy ? 'Проверка…' : 'Войти'}
+                    </button>
+                  </div>
+                  <div className="mr-hint">
+                    Где взять: <button type="button" className="mr-link" onClick={() => openExternal('https://modrinth.com/settings/pats')}>modrinth.com/settings/pats</button>.
+                  </div>
+                  {meError && <div className="mr-error">{meError}</div>}
+                </form>
+              </details>
+            </>
           )}
         </section>
 

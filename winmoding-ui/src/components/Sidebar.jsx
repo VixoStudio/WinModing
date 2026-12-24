@@ -1,17 +1,16 @@
 import {
-  HomeIcon, SearchIcon, LibraryIcon, SettingsIcon, ShirtIcon, CameraIcon, LayersIcon, BarChartIcon, GlobeIcon,
+  HomeIcon, SearchIcon, LibraryIcon, SettingsIcon, ShirtIcon, CameraIcon, LayersIcon, BarChartIcon, ModrinthIcon,
 } from './Icons.jsx';
 import AccountFace from './AccountFace.jsx';
 import { useOrder } from '../utils/useOrder.js';
 
 export default function Sidebar({
-  page, onNavigate, account, onOpenAccounts, showBuilderTools, showStats, showSearch = true,
+  page, onNavigate, account, onOpenAccounts, showBuilderTools, showStats, showSearch = true, avatarMode = 'classic',
 }) {
   // Icons can be dragged to change their order (saved in settings).
   const items = {
     home: { title: 'Главная', Icon: HomeIcon, visible: true },
     search: { title: 'Поиск', Icon: SearchIcon, visible: showSearch },
-    modrinth: { title: 'Modrinth', Icon: GlobeIcon, visible: true },
     library: { title: 'Библиотека', Icon: LibraryIcon, visible: true },
     skins: { title: 'Скины', Icon: ShirtIcon, visible: true },
     screenshots: { title: 'Скриншоты', Icon: CameraIcon, visible: true },
@@ -28,13 +27,13 @@ export default function Sidebar({
           onClick={onOpenAccounts}
           title={account ? `${account.name} — аккаунты` : 'Аккаунты'}
         >
-          <AccountFace account={account} size={48} />
+          <AccountFace account={account} size={48} plain={avatarMode !== 'skin'} />
         </button>
       </div>
 
       {order.map((id) => {
         const item = items[id];
-        if (!item.visible) return null;
+        if (!item || !item.visible) return null;
         const Icon = item.Icon;
         return (
           <button
@@ -51,6 +50,14 @@ export default function Sidebar({
 
       <div className="sidebar-spacer" />
 
+      {/* Modrinth lives at the bottom, right above Settings. */}
+      <button
+        className={`sidebar-icon sidebar-modrinth ${page === 'modrinth' ? 'active' : ''}`}
+        onClick={() => onNavigate('modrinth')}
+        title="Modrinth"
+      >
+        <ModrinthIcon width={21} height={21} />
+      </button>
       <button className={`sidebar-icon ${page === 'settings' ? 'active' : ''}`} onClick={() => onNavigate('settings')} title="Настройки">
         <SettingsIcon />
       </button>

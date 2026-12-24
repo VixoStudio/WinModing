@@ -7,6 +7,8 @@ import { UserIcon } from './Icons.jsx';
 // Стандартные персонажи Minecraft (из поставки лаунчера): голова есть всегда,
 // даже когда лицо с сервера ещё не пришло.
 const DEFAULT_SKINS = Object.values(import.meta.glob('../../electron/assets/default-skins/*.png', { eager: true, query: '?url', import: 'default' }));
+// Standalone friendly face used when the account's own skin is unwanted (Settings -> Interface -> Avatar).
+const PLAIN_AVATAR = Object.values(import.meta.glob('../../electron/assets/default-skins/alex.png', { eager: true, query: '?url', import: 'default' }))[0] || null;
 const defaultSkinForName = (name) => {
   if (!DEFAULT_SKINS.length) return null;
   let h = 0;
@@ -63,8 +65,9 @@ export function useAccountSkinUrl(account) {
   return useAccountHead(account)?.url || null;
 }
 
-export default function AccountFace({ account, size = 40, iconSize = 20 }) {
+export default function AccountFace({ account, size = 40, iconSize = 20, plain = false }) {
   const head = useAccountHead(account);
+  if (plain && PLAIN_AVATAR) return <SkinFace src={PLAIN_AVATAR} size={size} />;
   if (!head?.url) return <UserIcon width={iconSize} height={iconSize} />;
   if (head.head) {
     return (

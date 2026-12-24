@@ -1412,6 +1412,111 @@ pub async fn proxy_media(state: State<'_, AppState>, url: String) -> Result<Stri
     ))
 }
 
+fn oauth_percent_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                let hi = (bytes[i + 1] as char).to_digit(16);
+                let lo = (bytes[i + 2] as char).to_digit(16);
+                if let (Some(hi), Some(lo)) = (hi, lo) {
+                    out.push((hi * 16 + lo) as u8);
+                    i += 3;
+                } else {
+                    out.push(bytes[i]);
+                    i += 1;
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Receives the OAuth redirect from the browser on a loopback port and returns its query params.
+#[tauri::command]
+pub async fn wm_oauth_listen(
+    port: Option<u16>,
+    timeout_secs: Option<u64>,
+) -> Result<serde_json::Value, LauncherError> {
+    let port = port.filter(|p| *p > 0).unwrap_or(38471);
+    let timeout = std::time::Duration::from_secs(timeout_secs.unwrap_or(180).clamp(15, 600));
+    tokio::task::spawn_blocking(move || -> Result<serde_json::Value, LauncherError> {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", port)).map_err(|err| {
+            LauncherError::Message(format!(
+                "Не удалось открыть локальный порт {port} для входа: {err}"
+            ))
+        })?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|err| LauncherError::Message(err.to_string()))?;
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            if std::time::Instant::now() >= deadline {
+                return Err(LauncherError::Message(
+                    "Время ожидания входа через Modrinth истекло".into(),
+                ));
+            }
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                    let mut buf = [0u8; 8192];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let text = String::from_utf8_lossy(&buf[..n]);
+                    let first = text.lines().next().unwrap_or("");
+                    let target = first.split_whitespace().nth(1).unwrap_or("/");
+                    let path_part = target.split('?').next().unwrap_or("");
+                    // "/" is the Modrinth launcher sign-in redirect (?code=...), "/callback" is OAuth.
+                    if path_part != "/callback" && path_part != "/" {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                        let _ = stream.flush();
+                        continue;
+                    }
+                    let query = target.split_once('?').map(|(_, q)| q).unwrap_or("");
+                    let mut params = serde_json::Map::new();
+                    for pair in query.split('&') {
+                        if pair.is_empty() {
+                            continue;
+                        }
+                        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+                        params.insert(
+                            oauth_percent_decode(key),
+                            serde_json::Value::String(oauth_percent_decode(value)),
+                        );
+                    }
+                    let body = "<!doctype html><html><head><meta charset=\"utf-8\"><title>WinModing</title></head><body style=\"font-family:Segoe UI,Arial,sans-serif;background:#0f1110;color:#ecefed;display:flex;align-items:center;justify-content:center;height:100vh;margin:0\"><div style=\"text-align:center\"><h2 style=\"color:#4da878\">Вход через Modrinth завершён</h2><p>Можно закрыть эту вкладку и вернуться в WinModing.</p></div></body></html>";
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(response.as_bytes());
+                    let _ = stream.flush();
+                    return Ok(serde_json::Value::Object(params));
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(80));
+                }
+                Err(err) => return Err(LauncherError::Message(err.to_string())),
+            }
+        }
+    })
+    .await
+    .map_err(|err| LauncherError::Message(err.to_string()))?
+}
+
 #[tauri::command]
 pub async fn list_recommended_servers(
     state: State<'_, AppState>,

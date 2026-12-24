@@ -231,6 +231,14 @@ export default function Settings({ account, onAccountChange, onSettingsChange, o
                   </div>
                 </div>
               )}
+              <div className="settings-group">
+                <div className="settings-group-title">Аватар игрока</div>
+                <div className="pill-tabs" style={{ display: 'inline-flex' }}>
+                  <button type="button" className={`pill-tab ${(settings.avatarMode || 'classic') !== 'skin' ? 'active' : ''}`} onClick={() => updateSetting('avatarMode', 'classic')}>Стандартный</button>
+                  <button type="button" className={`pill-tab ${settings.avatarMode === 'skin' ? 'active' : ''}`} onClick={() => updateSetting('avatarMode', 'skin')}>Скин аккаунта</button>
+                </div>
+                <div className="ui-toggle-desc" style={{ marginTop: 6 }}>Стандартный — аккуратный классический аватар; «Скин аккаунта» показывает вашу реальную текстуру из Minecraft.</div>
+              </div>
               <div className="ui-columns settings-ui-columns">
                 <AppearanceSettings settings={settings} updateSetting={updateSetting} updateSettings={updateSettings} />
                 {INTERFACE_GROUPS.map((group) => (

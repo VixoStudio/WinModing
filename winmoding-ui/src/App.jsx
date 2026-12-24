@@ -534,7 +534,7 @@ export default function App() {
         onStopInstance={stopInstance}
         onRefresh={refreshAll}
       />
-      <Sidebar page={current.page === 'project' ? 'search' : current.page} onNavigate={navigate} account={account} onOpenAccounts={() => setAccountsOpen(true)} showBuilderTools={!!settings?.showBuilderTools} showStats={showStatsTab} showSearch={showSearchPage} />
+      <Sidebar page={current.page === 'project' ? 'search' : current.page} onNavigate={navigate} account={account} onOpenAccounts={() => setAccountsOpen(true)} showBuilderTools={!!settings?.showBuilderTools} showStats={showStatsTab} showSearch={showSearchPage} avatarMode={settings?.avatarMode || 'classic'} />
       <div className="main-content" ref={contentAnimRef}>
       {/* Search keeps its own boundary and stays mounted (hidden) while a project is open, so its query/results survive going back. */}
       {showSearchPage && (searchVisited || current.page === 'search') && (

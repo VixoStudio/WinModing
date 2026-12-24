@@ -471,7 +471,7 @@ const API_MAP = {
       const v = await invoke('plugin:app|version');
       if (v) return String(v);
     } catch { /* fall through */ }
-    return '0.3.4';
+    return '0.3.5';
   };
   api.app.createShortcut = () => Promise.resolve({ ok: true });
   api.app.onLaunchRequest = () => () => {};
@@ -875,6 +875,35 @@ const API_MAP = {
     folderId: r?.folderId || null,
     sectionId: r?.sectionId || null,
   });
+
+  // Remote images that fail in WebView (ForgeCDN / CDN blocks) are retried through the Rust media proxy.
+  const mediaProxyMemo = new Map();
+  const mediaProxy = (url) => {
+    const raw = String(url || '').trim();
+    if (!/^https?:\/\//i.test(raw)) return Promise.resolve(raw);
+    if (/asset\.localhost|tauri\.localhost|^https?:\/\/localhost/i.test(raw)) return Promise.resolve(raw);
+    const secure = raw.replace(/^http:/i, 'https:');
+    let pending = mediaProxyMemo.get(secure);
+    if (!pending) {
+      pending = invoke('proxy_media', { url: secure })
+        .then((res) => (res && String(res).startsWith('data:') ? String(res) : ''))
+        .catch(() => '');
+      mediaProxyMemo.set(secure, pending);
+      pending.then((value) => { if (!value) mediaProxyMemo.delete(secure); }).catch(() => mediaProxyMemo.delete(secure));
+    }
+    return pending.then((value) => value || raw);
+  };
+  api.media = api.media || {};
+  api.media.proxy = mediaProxy;
+  window.addEventListener('error', (event) => {
+    const target = event.target;
+    if (!target || target.tagName !== 'IMG') return;
+    const raw = target.getAttribute('src') || '';
+    if (!/^https?:\/\//i.test(raw) || /asset\.localhost|tauri\.localhost|^https?:\/\/localhost/i.test(raw)) return;
+    mediaProxy(raw).then((next) => {
+      if (next && next !== raw && target.getAttribute('src') === raw) target.src = next;
+    }).catch(() => {});
+  }, true);
   api.auth.listAccounts = async () => {
     const accounts = await loadAccounts();
     return { accounts, activeAccountId: (accounts.find((a) => a.isMain) || accounts[0] || {}).id || null };
@@ -1475,9 +1504,94 @@ const API_MAP = {
       return { ok: true, data };
     } catch (e) { return { ok: false, error: e?.message || String(e) }; }
   };
+  api.modrinth.oauthLogin = async ({ clientId, clientSecret, port = 38471, scope = 'USER_READ' } = {}) => {
+    const cid = String(clientId || '').trim();
+    const secret = String(clientSecret || '').trim();
+    if (!cid || !secret) return { ok: false, error: 'Укажите Client ID и Client Secret приложения Modrinth' };
+    const redirectUri = 'http://127.0.0.1:' + port + '/callback';
+    const state = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    let listen;
+    try {
+      listen = invoke('wm_oauth_listen', { port, timeoutSecs: 180 });
+    } catch (e) { return { ok: false, error: e?.message || String(e) }; }
+    const params = new URLSearchParams({
+      response_type: 'code', client_id: cid, redirect_uri: redirectUri, scope, state,
+    });
+    try {
+      await invoke('open_external', { url: 'https://modrinth.com/auth/authorize?' + params.toString() });
+    } catch {}
+    let callback;
+    try {
+      callback = await listen;
+    } catch (e) {
+      return { ok: false, error: e?.message || e || 'Не удалось дождаться ответа от Modrinth' };
+    }
+    if (callback?.error) {
+      return { ok: false, error: callback.error_description || callback.error || 'Доступ не разрешён' };
+    }
+    if (!callback?.code) return { ok: false, error: 'Modrinth не вернул код авторизации' };
+    if (callback.state && callback.state !== state) return { ok: false, error: 'Не совпал параметр state — попробуйте войти ещё раз' };
+    try {
+      const body = new URLSearchParams({
+        code: String(callback.code), client_id: cid, redirect_uri: redirectUri, grant_type: 'authorization_code',
+      });
+      const res = await fetch('https://api.modrinth.com/_internal/oauth/token', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Authorization: 'Basic ' + btoa(cid + ':' + secret),
+        },
+        body: body.toString(),
+      });
+      const text = await res.text();
+      let data = null;
+      try { data = text ? JSON.parse(text) : null; } catch { data = null; }
+      if (!res.ok || !data?.access_token) {
+        return { ok: false, status: res.status, error: data?.error_description || data?.error || ('HTTP ' + res.status) };
+      }
+      return { ok: true, token: String(data.access_token), tokenType: data.token_type || 'Bearer', expiresIn: Number(data.expires_in || 0) };
+    } catch (e) { return { ok: false, error: e?.message || String(e) }; }
+  };
   api.modrinth.account = async (token) => {
-    const r = await mrFetch('/user', token);
-    return r.ok ? { ok: true, user: r.data } : { ok: false, status: r.status, error: r.error };
+    const raw = String(token || '').trim();
+    const r = await mrFetch('/user', raw);
+    if (r.ok) return { ok: true, user: r.data };
+    if (r.status === 401 && raw) {
+      // Modrinth launcher sessions expire after two weeks; refresh keeps the sign-in alive.
+      try {
+        const res = await fetch(MODRINTH_API + '/session/refresh', { method: 'POST', headers: { Authorization: raw } });
+        if (res.ok) {
+          const data = await res.json().catch(() => null);
+          const fresh = data?.session ? String(data.session) : '';
+          if (fresh) {
+            const again = await mrFetch('/user', fresh);
+            if (again.ok) return { ok: true, user: again.data, token: fresh };
+          }
+        }
+      } catch { /* fall through to the original error */ }
+    }
+    return { ok: false, status: r.status, error: r.error };
+  };
+  api.modrinth.launcherLogin = async ({ port = 38472 } = {}) => {
+    const listen = invoke('wm_oauth_listen', { port, timeoutSecs: 300 });
+    const url = 'https://modrinth.com/auth/sign-in?' + new URLSearchParams({
+      launcher: 'true', ipver: '4', port: String(port),
+    }).toString();
+    try {
+      await invoke('open_external', { url });
+    } catch (e) { return { ok: false, error: e?.message || String(e) }; }
+    let callback;
+    try {
+      callback = await listen;
+    } catch (e) {
+      return { ok: false, error: e?.message || e || 'Не удалось дождаться ответа от Modrinth' };
+    }
+    if (callback?.error) return { ok: false, error: callback.error_description || callback.error || 'Вход отменён' };
+    const token = String(callback?.code || callback?.session || '').trim();
+    if (!token) return { ok: false, error: 'Modrinth не вернул токен сессии' };
+    const check = await api.modrinth.account(token);
+    if (!check.ok) return { ok: false, status: check.status, error: check.error || 'Сессия Modrinth не подошла' };
+    return { ok: true, token: check.token || token, user: check.user };
   };
   api.modrinth.userByName = async (name) => {
     const clean = String(name || '').trim().replace(/^@/, '');
@@ -1722,6 +1836,7 @@ const API_MAP = {
       accentColor: 'green',
       accentCustom: '#2fa86b',
       uiMode: 'old',
+      avatarMode: 'classic',
       interfaceStyle: 'liquid',
       animations: true,
       homeLayoutChosen: true,

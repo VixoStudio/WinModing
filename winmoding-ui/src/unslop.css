@@ -140,7 +140,7 @@ html[data-style="liquid"] .window-controls button.close-btn:hover { background: 
 }
 .sidebar-avatar-wrap { margin-bottom: 8px; }
 .sidebar-avatar, html[data-style="liquid"] .sidebar-avatar {
-  width: 48px !important; height: 48px !important; border-radius: 12px !important;
+  width: 48px !important; height: 48px !important; border-radius: 10px !important;
   border: none !important; background: var(--wm-surface-2) !important;
   box-shadow: inset 0 0 0 1px var(--wm-line) !important; overflow: hidden; padding: 0 !important;
   transition: background-color .15s var(--wm-ease), box-shadow .15s var(--wm-ease);

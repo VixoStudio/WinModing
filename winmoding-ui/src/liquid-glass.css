@@ -157,7 +157,7 @@ html[data-style="liquid"] .sidebar-icon.active {
   background: linear-gradient(180deg, rgba(var(--ink-rgb),0.42), rgba(var(--ink-rgb),0.14));
   box-shadow: inset 0 1px 0 rgba(var(--ink-rgb),0.75), inset 0 -1px 0 rgba(var(--ink-rgb),0.15), 0 8px 22px rgba(4, 22, 12, 0.32);
 }
-html[data-style="liquid"] .sidebar-avatar { border-radius: 20px; }
+html[data-style="liquid"] .sidebar-avatar { border-radius: 10px; }
 
 /* ---------- Переключатели как в iOS (в цвете акцента) ---------- */
 html[data-style="liquid"] .switch {
