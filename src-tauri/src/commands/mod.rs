@@ -27,10 +27,13 @@ pub use gallery::{
     __tauri_command_name_list_screenshots, delete_screenshot, list_screenshots,
 };
 pub use import::{
-    __cmd__import_default_launcher_path, __cmd__import_instance_from_launcher,
-    __cmd__import_list_instances, __tauri_command_name_import_default_launcher_path,
-    __tauri_command_name_import_instance_from_launcher, __tauri_command_name_import_list_instances,
-    import_default_launcher_path, import_instance_from_launcher, import_list_instances,
+    __cmd__import_default_launcher_path, __cmd__import_detect_folder,
+    __cmd__import_instance_from_launcher, __cmd__import_list_instances, __cmd__import_profile_size,
+    __cmd__import_scan, __tauri_command_name_import_default_launcher_path,
+    __tauri_command_name_import_detect_folder, __tauri_command_name_import_instance_from_launcher,
+    __tauri_command_name_import_list_instances, __tauri_command_name_import_profile_size,
+    __tauri_command_name_import_scan, import_default_launcher_path, import_detect_folder,
+    import_instance_from_launcher, import_list_instances, import_profile_size, import_scan,
 };
 pub use accounts::{
     __cmd__list_accounts, __cmd__login_ely, __cmd__login_msa, __cmd__login_offline,
@@ -111,20 +114,25 @@ pub use system::{
     __cmd__wm_instance_size, __cmd__wm_list_dir, __cmd__wm_loader_choices,
     __cmd__wm_read_text_file, __cmd__wm_write_instance_file, __cmd__wm_write_text_file,
     __cmd__wm_create_dir, __cmd__wm_rename, __cmd__wm_remove, __cmd__wm_write_binary_file,
+    __cmd__wm_copy_files, __cmd__wm_export_files,
     __cmd__wm_copy_dir, __cmd__wm_instance_worlds, __cmd__wm_overview,
     __cmd__wm_browse, __cmd__wm_read_file_chunk, __cmd__wm_import_world,
+    __cmd__instance_running_since, __cmd__instance_last_activity,
+    __tauri_command_name_instance_running_since, __tauri_command_name_instance_last_activity,
     __tauri_command_name_wm_instance_size, __tauri_command_name_wm_list_dir,
     __tauri_command_name_wm_loader_choices, __tauri_command_name_wm_read_text_file,
     __tauri_command_name_wm_write_instance_file, __tauri_command_name_wm_write_text_file,
     __tauri_command_name_wm_create_dir, __tauri_command_name_wm_rename,
     __tauri_command_name_wm_remove, __tauri_command_name_wm_write_binary_file,
+    __tauri_command_name_wm_copy_files, __tauri_command_name_wm_export_files,
     __tauri_command_name_wm_copy_dir, __tauri_command_name_wm_instance_worlds,
     __tauri_command_name_wm_overview, __tauri_command_name_wm_browse,
     __tauri_command_name_wm_read_file_chunk, __tauri_command_name_wm_import_world,
     wm_instance_size, wm_list_dir, wm_loader_choices, wm_read_text_file,
-    wm_write_instance_file, wm_write_text_file, wm_copy_dir, wm_create_dir,
+    wm_write_instance_file, wm_write_text_file, wm_copy_files, wm_export_files, wm_copy_dir, wm_create_dir,
     wm_instance_worlds, wm_overview, wm_remove, wm_rename, wm_write_binary_file,
     wm_browse, wm_read_file_chunk, wm_import_world,
+    instance_running_since, instance_last_activity,
 };
 
 fn json_u64(value: &serde_json::Value) -> Option<u64> {
@@ -545,7 +553,84 @@ pub async fn instance_is_running(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<bool, LauncherError> {
-    Ok(state.games.contains(&id))
+    if !crate::domain::instance_id_is_safe(&id) {
+        return Ok(false);
+    }
+    if state.games.contains(&id) {
+        return Ok(true);
+    }
+    let dir = state.paths.instance_dir(&id);
+    Ok(!crate::launch::live_java_pids(&dir).is_empty())
+}
+
+#[tauri::command]
+pub async fn duplicate_instance(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<InstanceRecord, LauncherError> {
+    if !instance_id_is_safe(&id) {
+        return Err(LauncherError::Instance {
+            id,
+            reason: "unsafe instance id".into(),
+        });
+    }
+    let cache = state.cache.clone();
+    let source = cache
+        .get_instance(&id)
+        .await?
+        .ok_or_else(|| LauncherError::Instance {
+            id: id.clone(),
+            reason: "not found".into(),
+        })?;
+    let src_dir = state.paths.instance_dir(&id);
+    if !src_dir.is_dir() {
+        return Err(LauncherError::Message("Папка сборки не найдена".into()));
+    }
+    let short: String = source.name.chars().take(40).collect();
+    let name = format!("{short} (копия)");
+    let new_id = slug_id(&name);
+    let dest_dir = state.paths.instance_dir(&new_id);
+    let src = src_dir.clone();
+    let dest = dest_dir.clone();
+    tokio::task::spawn_blocking(move || system::copy_tree(&src, &dest))
+        .await
+        .map_err(|err| LauncherError::Message(err.to_string()))??;
+    ensure_instance_layout(&dest_dir)?;
+    // A copy is a fresh build: it must not inherit the source's playtime,
+    // crash banner, pin, folder/section or memory override.
+    let mut extra = crate::content::read_options(&dest_dir);
+    if let Some(object) = extra.as_object_mut() {
+        // write_options keeps these three from the existing file if they are merely
+        // absent, so zero them explicitly; everything else is simply removed.
+        for key in ["recentTimePlayed", "lastPlayed", "submittedTimePlayed"] {
+            object.insert(key.into(), serde_json::json!(0));
+        }
+        for key in [
+            "lastCrash",
+            "pinned",
+            "folderId",
+            "sectionId",
+            "memory",
+        ] {
+            object.remove(key);
+        }
+        let _ = crate::content::write_options(&dest_dir, &extra);
+    }
+    let record = InstanceRecord {
+        id: new_id,
+        name,
+        game_version: source.game_version.clone(),
+        loader: source.loader.clone(),
+        loader_version: source.loader_version.clone(),
+        java_major: source.java_major,
+        created_unix: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs() as i64)
+            .unwrap_or(0),
+        sort_order: 0,
+    };
+    cache.insert_instance(record.clone()).await?;
+    Ok(record)
 }
 
 #[tauri::command]
@@ -805,11 +890,24 @@ pub async fn launch_game(
             if exit.is_none() && !games_watch.is_tracked_launch(&id_watch, &launch_watch) {
                 // Entry vanished before its exit was observed.
                 let _ = tokio::fs::remove_dir_all(&natives_watch).await;
+                let (_, credit) =
+                    games_watch.finish_launch_with_remaining_secs(&id_watch, &launch_watch);
+                let root = paths_watch.instance_dir(&id_watch);
+                if credit > 0 && root.is_dir() {
+                    let _ = crate::content::add_play_seconds(&root, credit);
+                }
                 break;
             }
             if let Some(exit) = exit {
-                let remaining = games_watch.finish_launch(&id_watch, &launch_watch);
+                let (remaining, remaining_secs) =
+                    games_watch.finish_launch_with_remaining_secs(&id_watch, &launch_watch);
                 let _ = tokio::fs::remove_dir_all(&natives_watch).await;
+                let root = paths_watch.instance_dir(&id_watch);
+                if remaining_secs > 0 && root.is_dir() {
+                    // Credit the rest of the profile's wall-clock interval exactly (beyond
+                    // the periodic writes), once, when its last client exits.
+                    let _ = crate::content::add_play_seconds(&root, remaining_secs);
+                }
                 if remaining > 0 {
                     // Another client of this profile is still running: hand Discord
                     // presence over and keep the profile in the "playing" state.
@@ -820,9 +918,7 @@ pub async fn launch_game(
                     }
                     break;
                 }
-                let root = paths_watch.instance_dir(&id_watch);
                 if root.is_dir() {
-                    let _ = crate::content::add_play_seconds(&root, 2);
                     let _ = app_watch.emit(
                         "profile",
                         serde_json::json!({
@@ -872,17 +968,20 @@ pub async fn launch_game(
             if ticks % 10 == 0 && games_watch.is_primary(&id_watch, &launch_watch) {
                 let root = paths_watch.instance_dir(&id_watch);
                 if root.is_dir() {
-                    let _ = crate::content::add_play_seconds(&root, 15);
-                    let _ = app_watch.emit(
-                        "profile",
-                        serde_json::json!({
-                            "uuid": id_watch,
-                            "path": id_watch,
-                            "profile_path": id_watch,
-                            "profile_path_id": id_watch,
-                            "event": "played",
-                        }),
-                    );
+                    let due = games_watch.claim_playtime(&id_watch);
+                    if due > 0 {
+                        let _ = crate::content::add_play_seconds(&root, due);
+                        let _ = app_watch.emit(
+                            "profile",
+                            serde_json::json!({
+                                "uuid": id_watch,
+                                "path": id_watch,
+                                "profile_path": id_watch,
+                                "profile_path_id": id_watch,
+                                "event": "played",
+                            }),
+                        );
+                    }
                 }
             }
         }
@@ -896,8 +995,13 @@ pub async fn stop_game(
     instance_id: String,
 ) -> Result<(), LauncherError> {
     let games = state.games.clone();
+    let dir = state.paths.instance_dir(&instance_id);
     drop(state);
-    games.stop(&instance_id).await
+    games.stop(&instance_id).await?;
+    // Also stop windows that survived a launcher restart (not tracked as children anymore).
+    let external = crate::launch::live_java_pids(&dir);
+    crate::launch::kill_pids(&external);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1223,7 +1327,9 @@ pub async fn update_instance(
         }
     }
     if let Some(memory) = patch.memory {
-        if memory.is_null() {
+        // `null` is already filtered out by Option<Value>; the frontend sends an
+        // empty object to clear the per-build override.
+        if memory.is_null() || memory.as_object().is_some_and(|object| object.is_empty()) {
             map.remove("memory");
         } else {
             map.insert("memory".into(), memory);
@@ -1370,6 +1476,36 @@ pub fn wm_set_instance_meta(
             map.insert("recentTimePlayed".into(), serde_json::json!(0));
             map.insert("submittedTimePlayed".into(), serde_json::json!(0));
             map.insert("lastPlayed".into(), serde_json::json!(0));
+        }
+        "addPlaytime" => {
+            let secs = value
+                .as_u64()
+                .or_else(|| value.as_i64().map(|n| n.max(0) as u64))
+                .unwrap_or(0);
+            let prev = map
+                .get("recentTimePlayed")
+                .and_then(|v| {
+                    v.as_u64()
+                        .or_else(|| v.as_i64().map(|n| n.max(0) as u64))
+                })
+                .unwrap_or(0);
+            map.insert(
+                "recentTimePlayed".into(),
+                serde_json::json!(prev.saturating_add(secs)),
+            );
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            map.insert("lastPlayed".into(), serde_json::json!(now));
+        }
+        "setPlaytime" => {
+            // The session ledger in the UI bridge is the single source of truth; mirror it here.
+            let secs = value
+                .as_u64()
+                .or_else(|| value.as_i64().map(|n| n.max(0) as u64))
+                .unwrap_or(0);
+            map.insert("recentTimePlayed".into(), serde_json::json!(secs));
         }
         "sectionId" => match value
             .as_str()

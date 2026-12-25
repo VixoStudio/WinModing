@@ -34,7 +34,7 @@ export default function SkinFace({ src, size = 40, className, style }) {
       width={size}
       height={size}
       className={className}
-      style={{ width: size, height: size, imageRendering: 'pixelated', ...style }}
+      style={{ width: size, height: size, imageRendering: 'auto', ...style }}
     />
   );
 }

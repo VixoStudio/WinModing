@@ -1,0 +1,367 @@
+/* Настройки интерфейса «Лаунчер» (третий, самостоятельный стиль).
+   Окно-панель с зелёным заголовком, панель инструментов-вкладок,
+   группы-рамки (fieldset), вкладки-пилюли и объёмные кнопки.
+   Не использует классы настроек «Библиотеки» и «Игрового». */
+
+.lset-root {
+  width: 100%; flex: 0 0 auto;
+  color: #f4fcf6;
+  --lset-line: rgba(255, 255, 255, 0.16);
+  --lset-line-strong: rgba(255, 255, 255, 0.3);
+  --lset-inset: #06140d;
+  --lset-group-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.015));
+}
+
+.lset-window {
+  border-radius: 12px; overflow: hidden;
+  border: 1.5px solid rgba(255, 255, 255, 0.22);
+  border-top-color: rgba(255, 255, 255, 0.36);
+  background: linear-gradient(180deg, rgba(21, 46, 32, 0.97), rgba(8, 22, 15, 0.98));
+  box-shadow: 0 28px 64px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+/* ── Заголовок окна ── */
+.lset-titlebar {
+  display: flex; align-items: center; gap: 10px; padding: 9px 12px;
+  background: linear-gradient(180deg, rgba(139, 216, 95, 0.96) 0%, rgba(95, 180, 62, 0.96) 52%, rgba(77, 158, 52, 0.96) 100%);
+  border-bottom: 1px solid rgba(0, 0, 0, 0.35);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.42), 0 2px 6px rgba(0, 0, 0, 0.28);
+  color: #ffffff; text-shadow: 0 1px 2px rgba(4, 26, 12, 0.55);
+}
+.lset-title-icon {
+  flex: none; width: 26px; height: 26px; border-radius: 6px; display: grid; place-items: center;
+  background: rgba(4, 26, 12, 0.35); border: 1px solid rgba(255, 255, 255, 0.34);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 1px 2px rgba(0, 0, 0, 0.28);
+  font-family: var(--font-display, inherit); font-size: 10px; font-weight: 900; letter-spacing: 0.02em; text-shadow: none;
+}
+.lset-title-text { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
+.lset-title-text b { font-family: var(--font-display, inherit); font-size: 14px; font-weight: 800; letter-spacing: 0.01em; }
+.lset-title-text span { font-size: 11px; font-weight: 600; color: rgba(255, 255, 255, 0.86); }
+.lset-title-x {
+  flex: none; width: 26px; height: 26px; padding: 0; border-radius: 6px; cursor: pointer;
+  display: grid; place-items: center; font: inherit; font-size: 17px; line-height: 1; font-weight: 700; color: #ffffff;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.26), rgba(255, 255, 255, 0.06));
+  border: 1px solid rgba(0, 0, 0, 0.3);
+  box-shadow: 0 2px 0 rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+  transition: filter .15s, transform .1s, box-shadow .12s;
+}
+.lset-title-x:hover { filter: brightness(1.18); }
+.lset-title-x:active { transform: translateY(2px); box-shadow: 0 0 0 rgba(0, 0, 0, 0.28), inset 0 1px 3px rgba(0, 0, 0, 0.4); }
+
+/* ── Панель вкладок ── */
+.lset-toolbar {
+  display: flex; flex-wrap: wrap; align-items: flex-end; gap: 3px;
+  padding: 8px 10px 0; background: rgba(4, 14, 9, 0.62);
+  border-bottom: 1px solid rgba(0, 0, 0, 0.4);
+}
+.lset-tool {
+  display: inline-flex; align-items: center; gap: 6px; margin-bottom: -1px; padding: 7px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.16); border-bottom-color: rgba(0, 0, 0, 0.38);
+  border-radius: 8px 8px 0 0; cursor: pointer; font: inherit; font-size: 12px; font-weight: 700;
+  color: #d7ecdd; background: linear-gradient(180deg, rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.02));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 -1px 0 rgba(0, 0, 0, 0.14);
+  transition: color .15s, background .15s, box-shadow .15s;
+}
+.lset-tool svg { flex: none; opacity: 0.9; }
+.lset-tool:hover { color: #ffffff; background: linear-gradient(180deg, rgba(255, 255, 255, 0.17), rgba(255, 255, 255, 0.05)); }
+.lset-tool.active {
+  color: #04200f; border-color: #2f6c22;
+  background: linear-gradient(180deg, #8bd85f 0%, #5fb43e 55%, #4d9e34 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.42), 0 -2px 4px rgba(0, 0, 0, 0.16);
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.3);
+  transform: translateY(1px); padding-bottom: 8px;
+}
+
+/* ── Тело окна ── */
+.lset-body {
+  display: flex; flex-direction: column; gap: 12px; min-height: 420px;
+  padding: 14px 16px 16px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.025), transparent 120px);
+}
+.lset-pane { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.lset-pane-narrow { width: 100%; max-width: 780px; margin: 0 auto; }
+.lset-cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
+.lset-col { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+
+/* Группы-рамки */
+.lset-group {
+  min-width: 0; margin: 0; padding: 12px 14px 10px;
+  border: 1px solid rgba(180, 230, 195, 0.24); border-radius: 8px;
+  background: var(--lset-group-bg);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 6px 16px rgba(0, 0, 0, 0.18);
+}
+.lset-legend {
+  padding: 0 8px; margin-left: 2px;
+  font-size: 11px; font-weight: 800; letter-spacing: 0.07em; text-transform: uppercase;
+  color: #d9f0e0; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+}
+.lset-group-danger { border-color: rgba(255, 138, 138, 0.32); }
+.lset-group-danger > .lset-legend { color: #ffd4d4; }
+
+.lset-note {
+  margin: 0 0 10px; padding: 8px 10px; border-left: 3px solid var(--accent);
+  background: rgba(111, 194, 76, 0.12); border-radius: 0 6px 6px 0;
+  font-size: 12px; line-height: 1.45; color: #d5e8db;
+}
+.lset-note-warn { border-left-color: #ffcf6b; background: rgba(255, 207, 107, 0.12); }
+.lset-hint { margin-top: 8px; font-size: 11.5px; line-height: 1.45; color: #b7d3c3; }
+.lset-note + .lset-hint { margin-top: 0; }
+
+/* Выбор интерфейса */
+.lset-iface-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.lset-iface {
+  display: flex; flex-direction: column; gap: 5px; padding: 8px; min-width: 0; cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 10px; text-align: left;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.08), rgba(0, 0, 0, 0.14));
+  color: #f4fcf6; font: inherit;
+  box-shadow: 0 2px 0 rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  transition: transform .12s, border-color .15s, box-shadow .15s, background .15s;
+}
+.lset-iface:hover { transform: translateY(-1px); border-color: rgba(var(--accent-rgb), 0.62); }
+.lset-iface.active {
+  transform: none; border-color: var(--accent-light);
+  background: linear-gradient(180deg, rgba(111, 194, 76, 0.26), rgba(48, 110, 38, 0.2));
+  box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0.32), inset 0 2px 4px rgba(0, 0, 0, 0.26);
+}
+.lset-iface-preview { border-radius: 7px; overflow: hidden; pointer-events: none; border: 1px solid rgba(0, 0, 0, 0.32); }
+.lset-iface-preview .hsl-preview { height: 104px; border: none; border-radius: 0; }
+.lset-iface-foot { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.lset-iface-name { font-family: var(--font-display, inherit); font-size: 13.5px; font-weight: 800; }
+.lset-iface-badge {
+  padding: 1px 6px; border-radius: 4px; background: rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.14); font-size: 9.5px; font-weight: 700; color: #c9e0d2; white-space: nowrap;
+}
+.lset-iface-check {
+  margin-left: auto; flex: none; width: 19px; height: 19px; border-radius: 50%; display: grid; place-items: center;
+  background: linear-gradient(180deg, #c4f29d, #8bd85f); color: #04200f;
+  box-shadow: 0 2px 0 #2f6c22, inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+.lset-iface-desc { font-size: 11px; line-height: 1.35; color: #b7d3c3; }
+.lset-iface-now { background: rgba(111, 194, 76, 0.24); border-color: rgba(169, 229, 132, 0.4); color: #d9f5c2; }
+.lset-apply-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  margin-top: 10px; padding: 10px 12px; border-radius: 7px;
+  border: 1px solid rgba(169, 229, 132, 0.4); background: rgba(111, 194, 76, 0.16);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  font-size: 12px; line-height: 1.45; color: #eaf7ee;
+}
+.lset-apply-bar .lset-btn { flex: none; }
+
+/* Подписи и акцент */
+.lset-label { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; font-size: 11.5px; font-weight: 700; color: #c9e0d2; }
+.lset-label-gap { margin-top: 12px; }
+.lset-label-now {
+  padding: 1px 8px; border-radius: 4px; background: rgba(0, 0, 0, 0.28); border: 1px solid rgba(255, 255, 255, 0.16);
+  font-size: 10.5px; font-weight: 700; color: #eaf7ee;
+}
+.lset-swatches { display: flex; flex-wrap: wrap; gap: 7px; }
+.lset-swatch {
+  position: relative; width: 28px; height: 28px; padding: 2px; border-radius: 7px; cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, 0.28); background: linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(0, 0, 0, 0.22));
+  box-shadow: 0 2px 0 rgba(0, 0, 0, 0.32);
+  transition: transform .12s, box-shadow .12s;
+}
+.lset-swatch > span { display: block; width: 100%; height: 100%; border-radius: 4px; }
+.lset-swatch:hover { transform: translateY(-1px); }
+.lset-swatch.active { border-color: #ffffff; box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0.6), 0 2px 0 rgba(0, 0, 0, 0.32); }
+.lset-swatch-custom { overflow: hidden; }
+.lset-swatch-custom input { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border: 0; opacity: 0; cursor: pointer; }
+
+.lset-slider-block {
+  margin: 12px 0 4px; padding: 8px 10px; border-radius: 7px;
+  background: rgba(4, 14, 9, 0.45); border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.3);
+}
+.lset-root .appearance-slider { gap: 12px; padding: 0; }
+.lset-root .appearance-slider > span:first-child { min-width: 132px; font-size: 12px; color: #c9e0d2; }
+.lset-root .appearance-slider input[type="range"] { accent-color: var(--accent); }
+.lset-root .appearance-slider output { min-width: 40px; font-size: 12px; font-weight: 700; color: #f4fcf6; }
+
+/* Строки */
+.lset-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 9px 0; border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+}
+.lset-row:first-of-type { padding-top: 3px; }
+.lset-row:last-child { border-bottom: none; padding-bottom: 2px; }
+.lset-row-col { flex-direction: column; align-items: stretch; gap: 8px; }
+.lset-row-text { min-width: 0; }
+.lset-row-text b { display: block; font-size: 12.5px; font-weight: 700; color: #f4fcf6; }
+.lset-row-text span { display: block; margin-top: 2px; font-size: 11.5px; line-height: 1.4; color: #b7d3c3; }
+
+/* Пилюли */
+.lset-pills {
+  display: inline-flex; flex-wrap: wrap; gap: 4px; padding: 4px; align-self: flex-start;
+  border-radius: 8px; background: rgba(4, 14, 9, 0.5); border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+.lset-pills-wide { display: flex; width: 100%; box-sizing: border-box; }
+.lset-pills-wide .lset-pill { flex: 1; text-align: center; }
+.lset-pill {
+  padding: 6px 11px; border-radius: 5px; border: 1px solid transparent; background: transparent;
+  color: #c9e0d2; font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap;
+  transition: color .15s, box-shadow .12s, transform .1s;
+}
+.lset-pill:hover { color: #ffffff; }
+.lset-pill.active {
+  color: #04200f; border-color: #2f6c22;
+  background: linear-gradient(180deg, #8bd85f, #5fb43e 60%, #4d9e34);
+  box-shadow: 0 2px 0 #2f6c22, inset 0 1px 0 rgba(255, 255, 255, 0.4);
+}
+
+/* Ретро-переключатель */
+.lset-switch {
+  flex: none; display: inline-flex; align-items: center; gap: 7px; padding: 0; border: none;
+  background: transparent; cursor: pointer; font: inherit; color: #c9e0d2;
+}
+.lset-switch-track {
+  position: relative; width: 42px; height: 20px; border-radius: 5px; background: #06120c;
+  border: 1px solid rgba(255, 255, 255, 0.22); box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.6);
+  transition: background .15s, border-color .15s;
+}
+.lset-switch-knob {
+  position: absolute; top: 2px; left: 2px; width: 16px; height: 14px; border-radius: 3px;
+  background: linear-gradient(180deg, #e9f4ec, #a9c3b2);
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.4), inset 0 1px 0 #ffffff;
+  transition: left .15s cubic-bezier(0.22, 1, 0.36, 1), background .15s;
+}
+.lset-switch.on .lset-switch-track { background: linear-gradient(180deg, #3c7d34, #2f6c22); border-color: rgba(169, 229, 132, 0.52); }
+.lset-switch.on .lset-switch-knob { left: 22px; background: linear-gradient(180deg, #c4f29d, #8bd85f); }
+.lset-switch-text { min-width: 26px; text-align: left; font-size: 10.5px; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; color: #9fbfae; }
+.lset-switch.on .lset-switch-text { color: #c4f29d; }
+
+/* Кнопки */
+.lset-btn {
+  display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.26); cursor: pointer; white-space: nowrap;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.03));
+  color: #f4fcf6; font: inherit; font-size: 12px; font-weight: 700; text-decoration: none;
+  box-shadow: 0 2px 0 rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  transition: filter .15s, transform .1s, box-shadow .12s;
+}
+.lset-btn svg { flex: none; }
+.lset-btn:hover { filter: brightness(1.14); }
+.lset-btn:active { transform: translateY(2px); box-shadow: 0 0 0 rgba(0, 0, 0, 0.34), inset 0 1px 3px rgba(0, 0, 0, 0.38); }
+.lset-btn:disabled { opacity: 0.5; cursor: default; transform: none; filter: none; }
+.lset-btn-primary {
+  border-color: #2f6c22; color: #04200f; text-shadow: 0 1px 0 rgba(255, 255, 255, 0.3);
+  background: linear-gradient(180deg, #8bd85f 0%, #5fb43e 55%, #4d9e34 100%);
+  box-shadow: 0 3px 0 #2f6c22, 0 6px 14px rgba(20, 64, 16, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.42);
+}
+.lset-btn-primary:hover { filter: brightness(1.06); }
+.lset-btn-primary:active { transform: translateY(2px); box-shadow: 0 1px 0 #2f6c22, 0 3px 8px rgba(20, 64, 16, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.42); }
+.lset-btn-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+
+/* Поля */
+.lset-input {
+  width: 100%; box-sizing: border-box; padding: 7px 10px; border-radius: 6px;
+  background: var(--lset-inset); border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.5);
+  color: #f4fcf6; font: inherit; font-size: 12.5px; outline: none;
+  transition: border-color .15s, box-shadow .15s;
+}
+.lset-input::placeholder { color: #7fa08f; }
+.lset-input:focus { border-color: var(--accent-light); box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.5), 0 0 0 2px rgba(var(--accent-rgb), 0.26); }
+.lset-input-row { display: flex; align-items: center; gap: 8px; }
+.lset-input-row .lset-input { flex: 1; min-width: 0; }
+.lset-gc { margin-bottom: 10px; }
+.lset-root .gc-picker-row { display: flex; flex-wrap: wrap; gap: 5px; }
+
+.lset-mem-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 5px; font-size: 12px; color: #c9e0d2; }
+.lset-mem-head b { font-size: 13px; color: #f4fcf6; }
+.lset-range { width: 100%; accent-color: var(--accent); }
+
+/* Клавиши */
+.lset-root .keybind-recorder { flex: none; }
+.lset-root .keybind-value {
+  min-width: 86px; padding: 6px 12px; border-radius: 6px; background: var(--lset-inset);
+  border: 1px solid rgba(255, 255, 255, 0.24); color: #f4fcf6; font-size: 12px; font-weight: 700;
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.5), 0 2px 0 rgba(0, 0, 0, 0.3);
+}
+.lset-root .keybind-value:hover { border-color: rgba(var(--accent-rgb), 0.6); }
+.lset-root .keybind-value.recording { border-color: #c4f29d; color: #c4f29d; }
+.lset-root .btn-text { padding: 6px 3px; border: none; background: transparent; color: #c9e0d2; font: inherit; font-size: 11.5px; font-weight: 700; cursor: pointer; }
+.lset-root .btn-text:hover { color: #ffffff; }
+
+/* Аккаунт */
+.lset-account { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 4px 0 8px; }
+.lset-account-empty { justify-content: space-between; }
+.lset-face {
+  flex: none; width: 58px; height: 58px; border-radius: 10px; overflow: hidden; display: grid; place-items: center;
+  background: var(--lset-inset); border: 2px solid rgba(255, 255, 255, 0.26);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.45), 0 4px 10px rgba(0, 0, 0, 0.3);
+}
+.lset-account-text { flex: 1 1 160px; min-width: 0; }
+.lset-account-text b { display: block; font-family: var(--font-display, inherit); font-size: 15px; font-weight: 800; overflow-wrap: anywhere; }
+.lset-account-text span { display: block; margin-top: 2px; font-size: 11.5px; line-height: 1.4; color: #b7d3c3; }
+.lset-account-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+
+/* Облако */
+.lset-cloud-card {
+  display: flex; align-items: center; gap: 10px; margin: 10px 0 8px; padding: 10px; border-radius: 8px;
+  background: rgba(4, 14, 9, 0.45); border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.28);
+}
+.lset-cloud-avatar {
+  flex: none; width: 34px; height: 34px; border-radius: 8px; display: grid; place-items: center;
+  background: linear-gradient(180deg, #c4f29d, #8bd85f); color: #04200f;
+  font-family: var(--font-display, inherit); font-size: 15px; font-weight: 800;
+  box-shadow: 0 2px 0 #2f6c22, inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+.lset-cloud-info { flex: 1; min-width: 0; }
+.lset-cloud-info span { display: block; font-size: 11px; color: #b7d3c3; }
+.lset-cloud-info b { display: block; font-size: 13px; overflow-wrap: anywhere; }
+.lset-cloud-badge {
+  flex: none; padding: 3px 8px; border-radius: 4px; background: rgba(111, 194, 76, 0.16);
+  border: 1px solid rgba(169, 229, 132, 0.34); font-size: 10.5px; font-weight: 700; color: #d7ecdd; white-space: nowrap;
+}
+.lset-cloud-msg { margin-top: 10px; white-space: pre-wrap; color: #c4f29d; }
+
+/* О программе */
+.lset-about { display: flex; align-items: center; gap: 12px; padding: 4px 0 6px; }
+.lset-about-logo {
+  flex: none; width: 48px; height: 48px; border-radius: 9px; display: grid; place-items: center;
+  background: linear-gradient(180deg, #8bd85f 0%, #5fb43e 55%, #4d9e34 100%); color: #04200f;
+  border: 1px solid #2f6c22; font-family: var(--font-display, inherit); font-size: 18px; font-weight: 800;
+  box-shadow: 0 3px 0 #2f6c22, inset 0 1px 0 rgba(255, 255, 255, 0.42);
+}
+.lset-about-name { font-family: var(--font-display, inherit); font-size: 16px; font-weight: 800; }
+.lset-about-ver { margin-top: 1px; font-size: 11.5px; font-weight: 700; color: #c4f29d; }
+.lset-path {
+  margin: 8px 0 2px; padding: 7px 9px; border-radius: 6px; background: var(--lset-inset);
+  border: 1px solid rgba(255, 255, 255, 0.16); box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.45);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; line-height: 1.4;
+  color: #c9e0d2; word-break: break-all;
+}
+
+/* Строка состояния */
+.lset-statusbar {
+  display: flex; align-items: center; gap: 8px; padding: 8px 12px;
+  background: rgba(3, 10, 7, 0.72); border-top: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  font-size: 11.5px; color: #b7d3c3;
+}
+.lset-status-dot {
+  flex: none; width: 8px; height: 8px; border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #d6ffb4, #8bd85f 60%, #4d9e34);
+  box-shadow: 0 0 8px rgba(139, 216, 95, 0.75), inset 0 1px 0 rgba(255, 255, 255, 0.5);
+}
+.lset-status-text { flex: 1; min-width: 0; }
+.lset-status-go { margin-left: auto; }
+
+/* Адаптив */
+@media (max-width: 1000px) {
+  .lset-cols { grid-template-columns: 1fr; }
+}
+@media (max-width: 860px) {
+  .lset-iface-grid { grid-template-columns: 1fr; }
+  .lset-body { padding: 12px; }
+  .lset-toolbar { padding: 7px 8px 0; }
+  .lset-tool { padding: 6px 9px; font-size: 11.5px; }
+  .lset-window { border-radius: 10px; }
+  .lset-account-actions { margin-left: 0; }
+}
+@media (max-width: 620px) {
+  .lset-pills-wide { flex-direction: column; }
+  .lset-row { flex-wrap: wrap; }
+}

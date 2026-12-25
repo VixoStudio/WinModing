@@ -376,11 +376,23 @@ fn same_folder(a: &Path, b: &Path) -> bool {
 /// never renamed or deleted from the built-in file manager: a profile folder
 /// renamed behind the launcher's back leaves a record pointing at nothing
 /// (instances are renamed and removed through the library instead).
+/// Wallpapers and scene pictures live directly in the launcher root, but the
+/// user must be able to remove them ("Убрать фон" / "Убрать сцену").
+fn is_ui_appearance_file(target: &Path) -> bool {
+    let Some(name) = target.file_name().map(|value| value.to_string_lossy().to_lowercase()) else {
+        return false;
+    };
+    ["ui-background.", "ui-scene."]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
 fn is_launcher_owned(target: &Path, root: &Path, instances: &Path) -> bool {
     same_folder(target, root)
-        || target
+        || (target
             .parent()
             .is_some_and(|parent| same_folder(parent, root))
+            && !is_ui_appearance_file(target))
         || target
             .parent()
             .is_some_and(|parent| same_folder(parent, instances))
@@ -399,7 +411,7 @@ fn valid_file_name(name: &str) -> bool {
 
 /// Recursive copy that does not follow junctions or symlinks (they are copied
 /// as plain files would be — skipped — so a link can never loop the walk).
-fn copy_tree(source: &Path, dest: &Path) -> Result<(), LauncherError> {
+pub(crate) fn copy_tree(source: &Path, dest: &Path) -> Result<(), LauncherError> {
     std::fs::create_dir_all(dest).map_err(|err| crate::error::io_at(dest, err))?;
     let entries = std::fs::read_dir(source).map_err(|err| crate::error::io_at(source, err))?;
     for entry in entries {
@@ -522,6 +534,120 @@ pub async fn wm_write_binary_file(
         }
         std::fs::write(&target, bytes).map_err(|err| crate::error::io_at(&target, err))?;
         Ok(true)
+    })
+    .await
+}
+
+/// Copy arbitrary chosen files into a folder under the launcher root (mods,
+/// resourcepacks, shaderpacks, instance files). Existing files are kept: the
+/// copy gets a « (2)» suffix instead of being overwritten.
+#[tauri::command]
+pub async fn wm_copy_files(
+    state: State<'_, AppState>,
+    dest_dir: String,
+    paths: Vec<String>,
+) -> Result<Vec<String>, LauncherError> {
+    let dest_root = safe_under(&state.paths.root, Path::new(&dest_dir))?;
+    drop(state);
+    run_blocking(move || {
+        std::fs::create_dir_all(&dest_root).map_err(|err| crate::error::io_at(&dest_root, err))?;
+        let mut copied = Vec::new();
+        for raw in paths {
+            let src = PathBuf::from(raw.trim());
+            if !src.is_file() {
+                continue;
+            }
+            let Some(name) = src.file_name().map(|v| v.to_os_string()) else {
+                continue;
+            };
+            let mut target = dest_root.join(&name);
+            if target.exists() {
+                let path = Path::new(&name);
+                let stem = path
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "file".into());
+                let ext = path
+                    .extension()
+                    .map(|s| format!(".{}", s.to_string_lossy()))
+                    .unwrap_or_default();
+                for n in 2..1000 {
+                    let candidate = dest_root.join(format!("{stem} ({n}){ext}"));
+                    if !candidate.exists() {
+                        target = candidate;
+                        break;
+                    }
+                }
+            }
+            std::fs::copy(&src, &target).map_err(|err| crate::error::io_at(&target, err))?;
+            copied.push(
+                target
+                    .file_name()
+                    .map(|v| v.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            );
+        }
+        Ok(copied)
+    })
+    .await
+}
+
+/// Export chosen files from under the launcher root into a folder picked by the
+/// user (bulk screenshot download). Only launcher-owned files may be exported.
+#[tauri::command]
+pub async fn wm_export_files(
+    state: State<'_, AppState>,
+    dest_dir: String,
+    paths: Vec<String>,
+) -> Result<Vec<String>, LauncherError> {
+    let root = state.paths.root.clone();
+    let dest_root = PathBuf::from(dest_dir.trim());
+    if dest_root.as_os_str().is_empty() {
+        return Err(LauncherError::Message("destination folder is empty".into()));
+    }
+    let mut sources = Vec::new();
+    for raw in paths {
+        sources.push(safe_under(&root, Path::new(&raw))?);
+    }
+    drop(state);
+    run_blocking(move || {
+        std::fs::create_dir_all(&dest_root).map_err(|err| crate::error::io_at(&dest_root, err))?;
+        let mut copied = Vec::new();
+        for src in sources {
+            if !src.is_file() {
+                continue;
+            }
+            let Some(name) = src.file_name().map(|v| v.to_os_string()) else {
+                continue;
+            };
+            let mut target = dest_root.join(&name);
+            if target.exists() {
+                let path = Path::new(&name);
+                let stem = path
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "file".into());
+                let ext = path
+                    .extension()
+                    .map(|s| format!(".{}", s.to_string_lossy()))
+                    .unwrap_or_default();
+                for n in 2..1000 {
+                    let candidate = dest_root.join(format!("{stem} ({n}){ext}"));
+                    if !candidate.exists() {
+                        target = candidate;
+                        break;
+                    }
+                }
+            }
+            std::fs::copy(&src, &target).map_err(|err| crate::error::io_at(&target, err))?;
+            copied.push(
+                target
+                    .file_name()
+                    .map(|v| v.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            );
+        }
+        Ok(copied)
     })
     .await
 }
@@ -857,6 +983,38 @@ fn cached_icon(path: &Path) -> Option<String> {
     url
 }
 
+/// Start timestamp (ms since the Unix epoch) of the oldest live Java process of an
+/// instance, 0 when it is not running. Used to adopt games that survived a launcher restart
+/// with their real start time so playtime stays exact.
+#[tauri::command]
+pub fn instance_running_since(state: State<'_, AppState>, id: String) -> u64 {
+    if !crate::domain::instance_id_is_safe(&id) {
+        return 0;
+    }
+    let dir = state.paths.instance_dir(&id);
+    crate::launch::running_started_ms(&dir).unwrap_or(0)
+}
+
+/// Last known activity of an instance (mtime of logs/latest.log in ms since the Unix epoch).
+/// Used to close an open session when the launcher was closed while the game kept running.
+#[tauri::command]
+pub fn instance_last_activity(state: State<'_, AppState>, id: String) -> u64 {
+    if !crate::domain::instance_id_is_safe(&id) {
+        return 0;
+    }
+    let log = state
+        .paths
+        .instance_dir(&id)
+        .join("logs")
+        .join("latest.log");
+    std::fs::metadata(log)
+        .ok()
+        .and_then(|meta| meta.modified().ok())
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 /// Everything the library screen needs in one call: instances with their
 /// folder, icon and running state. It replaces the former per-instance chain
 /// `instance_is_running` → `instance_full_path` ×2 → `read_image_data_url`.
@@ -869,7 +1027,20 @@ pub async fn wm_overview(
     let games = state.games.clone();
     drop(state);
     let records = cache.list_instances().await?;
-    let running: Vec<bool> = records.iter().map(|record| games.contains(&record.id)).collect();
+    let dirs: Vec<(String, std::path::PathBuf)> = records
+        .iter()
+        .map(|record| (record.id.clone(), paths.instance_dir(&record.id)))
+        .collect();
+    let untracked = records.iter().any(|record| !games.contains(&record.id));
+    let external = if untracked {
+        crate::launch::find_running_instances(&dirs)
+    } else {
+        std::collections::HashSet::new()
+    };
+    let running: Vec<bool> = records
+        .iter()
+        .map(|record| games.contains(&record.id) || external.contains(&record.id))
+        .collect();
     run_blocking(move || {
         Ok(records
             .into_iter()
@@ -1102,12 +1273,12 @@ fn write_avatar_cache(cache_dir: &Path, cache_key: &str, bytes: &[u8]) {
     let _ = std::fs::create_dir_all(cache_dir);
     let _ = std::fs::write(cache_dir.join(format!("{cache_key}.png")), bytes);
     // Marker so we never treat a procedural stub as a permanent head.
-    let _ = std::fs::write(cache_dir.join(format!("{cache_key}.real")), b"1");
+    let _ = std::fs::write(cache_dir.join(format!("{cache_key}.real3")), b"1");
 }
 
 fn cached_real_face(cache_dir: &Path, cache_key: &str) -> Option<String> {
     let cache = cache_dir.join(format!("{cache_key}.png"));
-    let marker = cache_dir.join(format!("{cache_key}.real"));
+    let marker = cache_dir.join(format!("{cache_key}.real3"));
     if !cache.is_file() || !marker.is_file() {
         return None;
     }
@@ -1122,7 +1293,7 @@ fn cached_real_face(cache_dir: &Path, cache_key: &str) -> Option<String> {
 
 /// Real faces are refreshed from the account every few hours so a changed skin shows up.
 fn avatar_cache_fresh(cache_dir: &Path, cache_key: &str) -> bool {
-    let marker = cache_dir.join(format!("{cache_key}.real"));
+    let marker = cache_dir.join(format!("{cache_key}.real3"));
     std::fs::metadata(marker)
         .and_then(|meta| meta.modified())
         .ok()
@@ -1470,9 +1641,34 @@ pub async fn wm_oauth_listen(
             match listener.accept() {
                 Ok((mut stream, _)) => {
                     let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
-                    let mut buf = [0u8; 8192];
-                    let n = stream.read(&mut buf).unwrap_or(0);
-                    let text = String::from_utf8_lossy(&buf[..n]);
+                    let mut buf = Vec::with_capacity(2048);
+                    let mut chunk = [0u8; 2048];
+                    loop {
+                        match stream.read(&mut chunk) {
+                            Ok(0) => break,
+                            Ok(n) => {
+                                buf.extend_from_slice(&chunk[..n]);
+                                // Read the whole request head: the browser may split the
+                                // query string across TCP packets.
+                                if buf.windows(4).any(|w| w == &b"\r\n\r\n"[..]) || buf.len() >= 16 * 1024 {
+                                    break;
+                                }
+                            }
+                            Err(err)
+                                if err.kind() == std::io::ErrorKind::WouldBlock
+                                    || err.kind() == std::io::ErrorKind::TimedOut =>
+                            {
+                                break;
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    let text = String::from_utf8_lossy(&buf);
+                    // Пустое/оборванное соединение (speculative connect браузера) —
+                    // ждём настоящий запрос, а не отвечаем на "/" как на редирект.
+                    if text.trim().is_empty() {
+                        continue;
+                    }
                     let first = text.lines().next().unwrap_or("");
                     let target = first.split_whitespace().nth(1).unwrap_or("/");
                     let path_part = target.split('?').next().unwrap_or("");

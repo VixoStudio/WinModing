@@ -47,15 +47,12 @@ async function findVersion(slug, mcVersion, loaders) {
     loaders: JSON.stringify(loaders),
     game_versions: JSON.stringify([mcVersion]),
   });
-  let res;
-  try {
-    res = await fetch(`${API}/project/${encodeURIComponent(slug)}/version?${params}`);
-  } catch {
-    throw new Error(explainFailure('Modrinth недоступен', 'api.modrinth.com'));
+  const res = await window.api.modrinth.fetchJson(`/project/${encodeURIComponent(slug)}/version?${params}`).catch(() => null);
+  if (!res || !res.ok) {
+    if (res?.status === 404) return null;
+    throw new Error(res?.error || explainFailure('Modrinth недоступен', 'api.modrinth.com'));
   }
-  if (res.status === 404) return null;
-  if (!res.ok) throw new Error(explainStatus('Modrinth не отдал данные', res.status, 'api.modrinth.com'));
-  const versions = await res.json();
+  const versions = Array.isArray(res.data) ? res.data : [];
   if (!versions.length) return null;
   const rank = { release: 0, beta: 1, alpha: 2 };
   versions.sort((a, b) => (rank[a.version_type] - rank[b.version_type])

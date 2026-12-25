@@ -126,7 +126,8 @@ html[data-style="liquid"] .btn:hover {
   border-color: rgba(var(--ink-rgb), 0.55);
 }
 html[data-style="liquid"] .btn-primary {
-  color: #fff;
+  color: #08120c;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.22);
   background: linear-gradient(180deg, rgba(var(--accent-light-rgb),0.98), rgba(var(--accent-rgb),0.95));
   border: 1px solid rgba(var(--ink-rgb), 0.45);
   box-shadow:

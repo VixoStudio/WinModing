@@ -394,7 +394,9 @@ html[data-density="roomy"] .pack-grid { gap: 28px; }
 .crash-mods-all { align-self: flex-start; margin-top: 2px; }
 .crash-mods-wait, .crash-mods-hint { margin-top: 10px; font-size: 13px; color: var(--text-dim); }
 /* ---------- Лаунчер в фоне: замораживаем анимации и выключаем стекло (см. utils/backgroundSaver.js) ---------- */
-html[data-inactive] *, html[data-inactive] *::before, html[data-inactive] *::after { animation-play-state: paused !important; }
+/* Negative delay parks a paused animation at its end/steady frame: a popover or modal opened
+   while the window is inactive must be visible immediately instead of frozen at opacity 0. */
+html[data-inactive] *, html[data-inactive] *::before, html[data-inactive] *::after { animation-play-state: paused !important; animation-delay: -100s !important; }
 html[data-inactive] * { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
 /* ---------- Выбор главного экрана при первом входе ---------- */
 .hlc-overlay { position: fixed; inset: 0; z-index: 420; display: flex; align-items: center; justify-content: center; padding: 24px; background: rgba(8, 4, 6, 0.78); backdrop-filter: blur(8px); -webkit-app-region: no-drag; animation: pm-fade .2s ease-out; }
@@ -458,3 +460,35 @@ html[data-inactive] * { backdrop-filter: none !important; -webkit-backdrop-filte
 @keyframes recap-glow { 0%, 100% { box-shadow: 0 0 0 0 rgba(var(--accent-light-rgb), 0.0); } 50% { box-shadow: 0 0 22px 2px rgba(var(--accent-light-rgb), 0.35); } }
 @keyframes recap-shine { 0%, 55% { left: -160px; } 100% { left: calc(100% + 80px); } }
 html[data-reduce-motion="true"] .recap-banner::after, html[data-reduce-motion="true"] .recap-pill, html[data-reduce-motion="true"] .recap-spark, html[data-reduce-motion="true"] .recap-banner-spark { animation: none; }
+
+/* ---------- Icon generator (old WinModing / AstralRinth): gradient + symbol ---------- */
+.icon-gen { margin-top: 10px; padding: 12px; border: 1px solid var(--glass-border); border-radius: var(--radius-md); background: var(--glass-bg-soft); display: flex; flex-direction: column; gap: 12px; }
+.icon-gen-preview-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.icon-gen-preview-row--compact { width: 100%; }
+.icon-gen-preview-row--compact .icon-gen-head-text { flex-direction: row; align-items: center; justify-content: space-between; width: 100%; margin-left: 0; }
+.icon-gen-preview-row--compact .icon-gen-current { max-width: 62%; }
+.icon-gen-preview-lg, .icon-gen-preview-sm, .icon-gen-preview-xs { flex: none; display: inline-flex; align-items: center; justify-content: center; overflow: hidden; background-size: cover; background-position: center; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22); }
+.icon-gen-preview-lg { width: 64px; height: 64px; border-radius: 14px; }
+.icon-gen-preview-sm { width: 36px; height: 36px; border-radius: 9px; }
+.icon-gen-preview-xs { width: 24px; height: 24px; border-radius: 7px; }
+.icon-gen-css img { width: 84%; height: 84%; object-fit: contain; filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.25)); }
+.icon-gen-head-text { display: flex; flex-direction: column; gap: 6px; margin-left: auto; align-items: flex-end; min-width: 0; }
+.icon-gen-current { font-size: 12px; color: var(--text-faint); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 180px; }
+.icon-gen-random { padding: 6px 10px; font-size: 12px; display: inline-flex; align-items: center; gap: 6px; }
+.icon-gen-section { display: flex; flex-direction: column; gap: 7px; }
+.icon-gen-bgs { display: flex; flex-wrap: wrap; gap: 6px; }
+.icon-gen-bg { width: 28px; height: 28px; border-radius: 8px; border: 1.5px solid rgba(255, 255, 255, 0.14); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; color: #fff; padding: 0; transition: transform .12s var(--ease-out), border-color .12s, box-shadow .12s; }
+.icon-gen-bg:hover:not(:disabled) { transform: translateY(-1px); }
+.icon-gen-bg.active { border-color: #fff; box-shadow: 0 0 0 2px rgba(var(--accent-light-rgb), 0.55); color: #fff; }
+.icon-gen-bg:disabled, .icon-gen-symbol:disabled, .icon-gen-recent:disabled { opacity: .55; cursor: default; }
+.icon-gen-symbols { display: grid; grid-template-columns: repeat(auto-fill, minmax(38px, 1fr)); gap: 6px; max-height: 206px; overflow-y: auto; padding: 2px 4px 2px 1px; scrollbar-width: thin; }
+.icon-gen-symbol { aspect-ratio: 1; border-radius: 10px; border: 1.5px solid transparent; background: rgba(var(--shade-rgb), 0.22); display: inline-flex; align-items: center; justify-content: center; padding: 3px; cursor: pointer; transition: border-color .12s, background .12s, transform .12s; }
+.icon-gen-symbol img { width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+.icon-gen-symbol:hover:not(:disabled) { background: rgba(var(--ink-rgb), 0.08); transform: translateY(-1px); }
+.icon-gen-symbol.active { border-color: var(--accent-light); background: rgba(var(--accent-rgb), 0.22); box-shadow: 0 0 0 1px rgba(var(--accent-light-rgb), 0.25); }
+.icon-gen-split { grid-column: 1 / -1; height: 1px; background: var(--glass-border); margin: 2px 0; }
+.icon-gen-recents { display: flex; flex-wrap: wrap; gap: 6px; }
+.icon-gen-recent { width: 38px; height: 38px; border-radius: 10px; border: 1.5px solid var(--glass-border); background-size: cover; background-position: center; display: inline-flex; align-items: center; justify-content: center; padding: 2px; cursor: pointer; overflow: hidden; }
+.icon-gen-recent img { width: 86%; height: 86%; object-fit: contain; pointer-events: none; }
+.icon-gen-recent:hover:not(:disabled) { border-color: var(--accent-light); }
+.icon-gen-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }

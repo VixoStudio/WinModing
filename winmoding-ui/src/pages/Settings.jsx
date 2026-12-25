@@ -2,55 +2,22 @@ import { useEffect, useState } from 'react';
 import { LogOutIcon, UserIcon, PaletteIcon, DownloadIcon, SettingsIcon, RefreshIcon } from '../components/Icons.jsx';
 import GcPicker from '../components/GcPicker.jsx';
 import AccountFace from '../components/AccountFace.jsx';
-import FoldersSettings from '../components/FoldersSettings.jsx';
-import AppearanceSettings from '../components/AppearanceSettings.jsx';
-import { ORDER_RESET_EVENT } from '../utils/useOrder.js';
-import { captureBinding, formatBinding, DEFAULT_KEYBINDINGS } from '../utils/keybind.js';
+import InterfaceTab from '../components/InterfaceTab.jsx';
+import PlaySettings from './PlaySettings.jsx';
+import LegacySettings from './LegacySettings.jsx';
 import { MEM_STEP, MEM_FLOOR, memoryCap, formatMb } from '../utils/memory.js';
+import { interfaceOf } from '../utils/theme.js';
 import './settings-new.css';
-
-const flag = (key, defaultOn) => ({ key, get: (s) => (defaultOn ? s[key] !== false : !!s[key]), set: (checked) => checked });
-
-const STYLE_OPTIONS = [
-  { id: 'classic', name: 'Классический', desc: 'Плотные тёмно-зелёные панели.' },
-  { id: 'liquid', name: 'Жидкое стекло', desc: 'Прозрачные панели с бликами.' },
-];
-
-const INTERFACE_GROUPS = [
-  {
-    title: 'Разделы',
-    items: [
-      { ...flag('showRecent', true), label: 'Недавние на главной', desc: 'Недавние миры и серверы над библиотекой.' },
-      { ...flag('showBuilderTools', false), label: 'Инструменты строителя', desc: 'Раздел «Схематики» в боковой панели.' },
-      { ...flag('showSearchPage', true), label: 'Страница «Поиск»', desc: 'Поиск сборок и модов на Modrinth и CurseForge.' },
-      { ...flag('showStatsTab', true), label: 'Вкладка «Статистика»', desc: 'Время в игре и график по дням.' },
-    ],
-  },
-  {
-    title: 'Карточки сборок',
-    items: [
-      { ...flag('showPlayButton', true), label: 'Кнопка «Играть»', desc: 'Появляется при наведении на карточку.' },
-      { ...flag('showInstanceStats', true), label: 'Время игры', desc: 'Сколько играли и когда был последний запуск.' },
-      { ...flag('showInstanceWeight', false), label: 'Вес сборки', desc: 'Размер папки сборки на диске.' },
-    ],
-  },
-  {
-    title: 'Оформление',
-    items: [
-      { key: 'reduceMotion', get: (s) => !s.reduceMotion, set: (checked) => !checked, label: 'Анимации', desc: 'Плавные появления окон, меню и кнопок.' },
-    ],
-  },
-];
 
 const TABS = [
   { id: 'account', label: 'Аккаунт', Icon: UserIcon },
   { id: 'appearance', label: 'Интерфейс', Icon: PaletteIcon },
   { id: 'game', label: 'Игра и Java', Icon: SettingsIcon },
-  { id: 'sync', label: 'Статистика Google', Icon: RefreshIcon },
+  { id: 'sync', label: 'Облачная статистика', Icon: RefreshIcon },
   { id: 'about', label: 'О лаунчере', Icon: SettingsIcon },
 ];
 
-export default function Settings({ account, onAccountChange, onSettingsChange, onOpenAccounts }) {
+export default function Settings({ account, onAccountChange, onSettingsChange, onOpenAccounts, onNavigate }) {
   const [tab, setTab] = useState('account');
   const [settings, setSettings] = useState(null);
   const [javaStatus, setJavaStatus] = useState(null);
@@ -59,8 +26,10 @@ export default function Settings({ account, onAccountChange, onSettingsChange, o
   const [memDraft, setMemDraft] = useState(null);
   const [googleAcc, setGoogleAcc] = useState(null);
   const [googleEmail, setGoogleEmail] = useState('');
+  const [googleSecret, setGoogleSecret] = useState('');
   const [googleBusy, setGoogleBusy] = useState(false);
   const [googleMsg, setGoogleMsg] = useState(null);
+  const [appDir, setAppDir] = useState('');
 
   useEffect(() => {
     window.api.settings.get().then((s) => {
@@ -69,6 +38,7 @@ export default function Settings({ account, onAccountChange, onSettingsChange, o
     });
     window.api.app.getVersion().then(setAppVersion);
     window.api.system.totalMemoryMb().then(setTotalMem).catch(() => {});
+    window.api.system.appDirectory?.().then((dir) => setAppDir(String(dir || ''))).catch(() => {});
     window.api.stats.getGoogle?.().then((a) => { setGoogleAcc(a || null); if (a?.email) setGoogleEmail(a.email); }).catch(() => {});
   }, []);
 
@@ -88,11 +58,6 @@ export default function Settings({ account, onAccountChange, onSettingsChange, o
     setSettings(next);
     onSettingsChange?.(next);
     window.api.settings.set(partial);
-  }
-
-  function resetOrder() {
-    window.api.settings.set({ sidebarOrder: [], instanceTabOrder: [] });
-    window.dispatchEvent(new Event(ORDER_RESET_EVENT));
   }
 
   const memCap = memoryCap(totalMem);
@@ -116,11 +81,12 @@ export default function Settings({ account, onAccountChange, onSettingsChange, o
     if (googleBusy) return;
     setGoogleBusy(true);
     setGoogleMsg(null);
-    const res = await window.api.stats.googleLogin(googleEmail).catch((e) => ({ ok: false, error: String(e) }));
+    const res = await window.api.stats.googleLogin(googleEmail, googleSecret).catch((e) => ({ ok: false, error: String(e) }));
     setGoogleBusy(false);
-    if (!res?.ok) { setGoogleMsg(res?.error || 'Не удалось войти'); return; }
+    if (!res?.ok) { setGoogleMsg(res?.error || 'Не удалось подключить синхронизацию'); return; }
     setGoogleAcc(res.account);
-    setGoogleMsg(`Готово: статистика привязана к ${res.account.email}. Сессий: ${res.sessions}.`);
+    setGoogleSecret('');
+    setGoogleMsg(`Готово: статистика привязана к ${res.account.email}${res.account.protected ? ' (с кодовым словом)' : ' (без кодового слова)'}. Сессий: ${res.sessions}.`);
   }
 
   async function runGoogleSync() {
@@ -136,12 +102,28 @@ export default function Settings({ account, onAccountChange, onSettingsChange, o
     await window.api.stats.googleLogout();
     setGoogleAcc(null);
     setGoogleEmail('');
-    setGoogleMsg('Выход из Google выполнен. Статистика осталась на этом компьютере.');
+    setGoogleSecret('');
+    setGoogleMsg('Синхронизация отключена. Статистика осталась на этом компьютере.');
   }
 
   if (!settings) return <div className="progress-label">Загрузка…</div>;
 
   const accountTypeLabel = account?.type === 'microsoft' ? 'Microsoft' : account?.type === 'ely' ? 'ely.by' : 'Оффлайн';
+
+  // У каждого интерфейса свои настройки: «Библиотека» — вертикальное меню и панель,
+  // «Игровой» — второй стиль (горизонтальные вкладки-пилюли и дашборд),
+  // «Лаунчер» — третий стиль (окно с панелью инструментов и группами-рамками).
+  // Общие данные и обработчики живут здесь, разметка у каждого интерфейса своя.
+  const iface = interfaceOf(settings);
+  if (iface !== 'library') {
+    const ctx = {
+      account, accountTypeLabel, settings, updateSetting, updateSettings, onOpenAccounts, onNavigate, handleLogout,
+      javaStatus, totalMem, memCap, memDraft, setMemDraft, commitMemory,
+      googleAcc, googleEmail, setGoogleEmail, googleSecret, setGoogleSecret, googleBusy, googleMsg,
+      loginGoogle, runGoogleSync, logoutGoogle, appVersion, appDir,
+    };
+    return iface === 'play' ? <PlaySettings {...ctx} /> : <LegacySettings {...ctx} />;
+  }
 
   return (
     <div className="settings-new">
@@ -168,7 +150,7 @@ export default function Settings({ account, onAccountChange, onSettingsChange, o
               {account ? (
                 <div className="account-card settings-account-card">
                   <div className="settings-account-face"><AccountFace account={account} size={56} iconSize={24} /></div>
-                  <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ flex: '1 1 150px', minWidth: 0 }}>
                     <div className="settings-account-name">{account.name}</div>
                     <div className="settings-account-type">{accountTypeLabel}</div>
                   </div>
@@ -181,12 +163,8 @@ export default function Settings({ account, onAccountChange, onSettingsChange, o
                   <button className="btn btn-primary" onClick={onOpenAccounts}><UserIcon width={16} height={16} /> Открыть менеджер аккаунтов</button>
                 </div>
               )}
-              <div className="settings-row">
-                <div>
-                  <div className="settings-row-label">Все типы аккаунтов</div>
-                  <div className="settings-row-desc">Microsoft, ely.by и оффлайн-аккаунты добавляются и переключаются в окне аккаунтов — оно открывается по клику на аватар в боковой панели.</div>
-                </div>
-                <button className="btn" onClick={onOpenAccounts}>Открыть окно аккаунтов</button>
+              <div className="hint-text" style={{ margin: '10px 0 4px' }}>
+                Microsoft, ely.by и оффлайн-аккаунты добавляются и переключаются в одном окне — «Управление аккаунтами».
               </div>
               <h3 className="settings-subtitle">Discord</h3>
               <div className="settings-row">
@@ -200,84 +178,7 @@ export default function Settings({ account, onAccountChange, onSettingsChange, o
           )}
 
           {tab === 'appearance' && (
-            <section>
-              <h2 className="settings-panel-title">Интерфейс</h2>
-              <div className="settings-group">
-                <div className="settings-group-title">Стиль интерфейса</div>
-                <div className="ui-mode-picker">
-                  <button type="button" className={`ui-mode-card ${settings.uiMode === 'new' ? 'active' : ''}`} onClick={() => updateSetting('uiMode', 'new')}>
-                    <div className="ui-mode-preview new"><span /><span /><span /></div>
-                    <div className="ui-mode-name">Графит</div>
-                    <div className="ui-mode-desc">Тёмные матовые панели и один акцентный цвет.</div>
-                  </button>
-                  <button type="button" className={`ui-mode-card ${settings.uiMode !== 'new' ? 'active' : ''}`} onClick={() => updateSetting('uiMode', 'old')}>
-                    <div className="ui-mode-preview old"><span /><span /><span /></div>
-                    <div className="ui-mode-name">Изумруд</div>
-                    <div className="ui-mode-desc">Зелёные полупрозрачные панели с градиентами и бликами.</div>
-                  </button>
-                </div>
-              </div>
-              {settings.uiMode !== 'new' && (
-                <div className="settings-group">
-                  <div className="settings-group-title">Стиль панелей</div>
-                  <div className="style-picker">
-                    {STYLE_OPTIONS.map((opt) => (
-                      <button key={opt.id} type="button" className={`style-card ${(settings.interfaceStyle || 'liquid') === opt.id ? 'active' : ''}`} onClick={() => updateSetting('interfaceStyle', opt.id)}>
-                        <div className={`style-card-preview ${opt.id}`}><span className="style-card-preview-bar" /><span className="style-card-preview-chip" /></div>
-                        <div className="style-card-name">{opt.name}</div>
-                        <div className="style-card-desc">{opt.desc}</div>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-              <div className="settings-group">
-                <div className="settings-group-title">Аватар игрока</div>
-                <div className="pill-tabs" style={{ display: 'inline-flex' }}>
-                  <button type="button" className={`pill-tab ${(settings.avatarMode || 'classic') !== 'skin' ? 'active' : ''}`} onClick={() => updateSetting('avatarMode', 'classic')}>Стандартный</button>
-                  <button type="button" className={`pill-tab ${settings.avatarMode === 'skin' ? 'active' : ''}`} onClick={() => updateSetting('avatarMode', 'skin')}>Скин аккаунта</button>
-                </div>
-                <div className="ui-toggle-desc" style={{ marginTop: 6 }}>Стандартный — аккуратный классический аватар; «Скин аккаунта» показывает вашу реальную текстуру из Minecraft.</div>
-              </div>
-              <div className="ui-columns settings-ui-columns">
-                <AppearanceSettings settings={settings} updateSetting={updateSetting} updateSettings={updateSettings} />
-                {INTERFACE_GROUPS.map((group) => (
-                  <div className="ui-group" key={group.title}>
-                    <div className="ui-group-title">{group.title}</div>
-                    <div className="ui-toggle-grid">
-                      {group.items.map((item) => (
-                        <label className="ui-toggle" key={item.key}>
-                          <div className="ui-toggle-text">
-                            <div className="ui-toggle-label">{item.label}</div>
-                            <div className="ui-toggle-desc">{item.desc}</div>
-                          </div>
-                          <input type="checkbox" className="switch small" checked={item.get(settings)} onChange={(e) => updateSetting(item.key, item.set(e.target.checked))} />
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-                <div className="ui-group">
-                  <div className="ui-group-title">Порядок вкладок</div>
-                  <div className="ui-toggle-desc" style={{ marginBottom: 10 }}>Перетаскивайте иконки в боковой панели и вкладки внутри сборки, чтобы поменять их местами.</div>
-                  <button className="btn" onClick={resetOrder}>Сбросить порядок</button>
-                </div>
-                <div className="ui-group">
-                  <div className="ui-group-title">Горячие клавиши</div>
-                  <div className="ui-toggle" style={{ cursor: 'default' }}>
-                    <div className="ui-toggle-text">
-                      <div className="ui-toggle-label">Командная палитра</div>
-                      <div className="ui-toggle-desc">Быстрый переход к разделу или сборке.</div>
-                    </div>
-                    <KeybindRecorder
-                      value={settings.keybindings?.commandPalette || DEFAULT_KEYBINDINGS.commandPalette}
-                      onChange={(b) => updateSetting('keybindings', { ...settings.keybindings, commandPalette: b })}
-                      onReset={() => updateSetting('keybindings', { ...settings.keybindings, commandPalette: DEFAULT_KEYBINDINGS.commandPalette })}
-                    />
-                  </div>
-                </div>
-              </div>
-            </section>
+            <InterfaceTab settings={settings} updateSetting={updateSetting} updateSettings={updateSettings} />
           )}
 
           {tab === 'game' && (
@@ -287,7 +188,7 @@ export default function Settings({ account, onAccountChange, onSettingsChange, o
               <div className="settings-row">
                 <div>
                   <div className="settings-row-label">Путь к Java</div>
-                  <div className="settings-row-desc">{javaStatus?.ok ? `Найдена Java ${javaStatus.version}` : 'Java не найдена — оставьте пустым для использования PATH или укажите путь к javaw.exe'}</div>
+                  <div className="settings-row-desc">{javaStatus?.ok ? `Найдена Java ${javaStatus.version || javaStatus.major}` : 'Java не найдена — оставьте пустым для использования PATH или укажите путь к javaw.exe'}</div>
                 </div>
                 <input value={settings.javaPath} onChange={(e) => updateSetting('javaPath', e.target.value)} placeholder="java" />
               </div>
@@ -342,25 +243,30 @@ export default function Settings({ account, onAccountChange, onSettingsChange, o
 
           {tab === 'sync' && (
             <section>
-              <h2 className="settings-panel-title">Статистика Google</h2>
+              <h2 className="settings-panel-title">Облачная статистика</h2>
               <p className="settings-panel-sub">
-                Войдите по Google-почте: статистика игровых сессий будет храниться в облаке и загружаться на другом компьютере. Без входа она остаётся только на этом компьютере.
+                Синхронизация по почте: игровые сессии хранятся в облаке и загружаются на другом компьютере. Это не вход в Google-аккаунт — данные привязываются к почте и, если указать, к кодовому слову. Без синхронизации статистика остаётся только на этом компьютере.
               </p>
               {googleAcc ? (
                 <>
                   <div className="settings-google-card">
                     <div className="settings-google-avatar">G</div>
                     <div style={{ flex: 1, minWidth: 0 }}>
-                      <div className="settings-google-label">Вы вошли через Google</div>
+                      <div className="settings-google-label">Синхронизация включена</div>
                       <div className="settings-google-email">{googleAcc.email}</div>
                     </div>
-                    <span className="settings-google-badge">Синхронизация включена</span>
+                    <span className="settings-google-badge">{googleAcc.protected ? 'С кодовым словом' : 'Без кодового слова'}</span>
                   </div>
+                  {!googleAcc.protected && (
+                    <div className="hint-text" style={{ marginBottom: 8 }}>
+                      Статистика без кодового слова доступна любому, кто знает вашу почту. Чтобы защитить её, отключите синхронизацию и подключите снова с кодовым словом.
+                    </div>
+                  )}
                   <div className="settings-google-actions">
                     <button className="btn btn-primary" onClick={runGoogleSync} disabled={googleBusy}>
                       <RefreshIcon width={15} height={15} /> {googleBusy ? 'Синхронизация…' : 'Синхронизировать сейчас'}
                     </button>
-                    <button className="btn" onClick={logoutGoogle} disabled={googleBusy}>Выйти из Google</button>
+                    <button className="btn" onClick={logoutGoogle} disabled={googleBusy}>Отключить синхронизацию</button>
                   </div>
                 </>
               ) : (
@@ -371,15 +277,23 @@ export default function Settings({ account, onAccountChange, onSettingsChange, o
                       value={googleEmail}
                       onChange={(e) => setGoogleEmail(e.target.value)}
                       onKeyDown={(e) => { if (e.key === 'Enter') loginGoogle(); }}
-                      placeholder="Ваша Google-почта (name@gmail.com)"
+                      placeholder="Почта (name@example.com)"
                       type="email"
                     />
+                    <input
+                      value={googleSecret}
+                      onChange={(e) => setGoogleSecret(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === 'Enter') loginGoogle(); }}
+                      placeholder="Кодовое слово (необязательно)"
+                      type="password"
+                      autoComplete="new-password"
+                    />
                     <button className="btn btn-primary" onClick={loginGoogle} disabled={googleBusy || !googleEmail.trim()}>
-                      {googleBusy ? 'Вход…' : 'Войти через Google'}
+                      {googleBusy ? 'Подключение…' : 'Подключить'}
                     </button>
                   </div>
                   <div className="hint-text" style={{ marginTop: 8 }}>
-                    Введите почту — статистика привяжется к ней сразу, без ключей и настройки сервисов.
+                    Кодовое слово меняет адрес облачной копии: без него статистику по одной почте прочитать нельзя. Оно хранится только на устройстве и понадобится на каждом компьютере.
                   </div>
                 </>
               )}
@@ -387,7 +301,7 @@ export default function Settings({ account, onAccountChange, onSettingsChange, o
               <div className="settings-row">
                 <div>
                   <div className="settings-row-label">Что сохраняется</div>
-                  <div className="settings-row-desc">Игровые сессии: сборка, время начала и окончания, длительность. Данные привязаны к Google-почте и синхронизируются между устройствами.</div>
+                  <div className="settings-row-desc">Игровые сессии: сборка, время начала и окончания, длительность. Данные привязаны к почте и кодовому слову и синхронизируются между устройствами.</div>
                 </div>
               </div>
             </section>
@@ -403,7 +317,16 @@ export default function Settings({ account, onAccountChange, onSettingsChange, o
                 </div>
               </div>
               <h3 className="settings-subtitle">Библиотека</h3>
-              <FoldersSettings />
+              <div className="settings-row">
+                <div>
+                  <div className="settings-row-label">Папка лаунчера</div>
+                  <div className="settings-row-desc">Здесь хранятся сборки, версии игры, библиотеки, скины и статистика.</div>
+                  <div className="folder-path" title={appDir}>{appDir || '…'}</div>
+                </div>
+                <button type="button" className="btn" disabled={!appDir} onClick={() => window.api.system.openPath?.(appDir)}>
+                  Открыть папку
+                </button>
+              </div>
             </section>
           )}
         </div>
@@ -412,26 +335,3 @@ export default function Settings({ account, onAccountChange, onSettingsChange, o
   );
 }
 
-function KeybindRecorder({ value, onChange, onReset }) {
-  const [recording, setRecording] = useState(false);
-  useEffect(() => {
-    if (!recording) return undefined;
-    function onKeyDown(e) {
-      e.preventDefault();
-      e.stopPropagation();
-      if (e.code === 'Escape') { setRecording(false); return; }
-      const next = captureBinding(e);
-      if (next) { onChange(next); setRecording(false); }
-    }
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [recording, onChange]);
-  return (
-    <div className="keybind-recorder">
-      <button type="button" className={`keybind-value ${recording ? 'recording' : ''}`} onClick={() => setRecording(true)}>
-        {recording ? 'Нажмите клавиши…' : formatBinding(value)}
-      </button>
-      <button className="btn-text" onClick={() => { setRecording(false); onReset(); }}>Сбросить</button>
-    </div>
-  );
-}

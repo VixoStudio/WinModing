@@ -2,19 +2,18 @@ import ProjectPage from '../components/ProjectPage.jsx';
 import ErrorBoundary from '../components/ErrorBoundary.jsx';
 import { useEffect, useRef, useState } from 'react';
 import {
-  BoxIcon, PlayIcon, StopIcon, FolderIcon, TrashIcon, GearIcon, MoreVerticalIcon, PauseIcon, CloseIcon, RefreshIcon,
+  BoxIcon, PlayIcon, StopIcon, FolderIcon, TrashIcon, GearIcon, MoreVerticalIcon, PauseIcon, CloseIcon, RefreshIcon, CheckIcon, ChevronDownIcon,
 } from '../components/Icons.jsx';
+import AccountFace from '../components/AccountFace.jsx';
 import { installPercent, installLabel, isActiveInstall } from '../utils/installs.js';
 import ContentTab from '../components/ContentTab.jsx';
 import HorizonModsTab from '../components/HorizonModsTab.jsx';
 import FilesTab from '../components/FilesTab.jsx';
 import WorldsTab from '../components/WorldsTab.jsx';
-import ServersTab from '../components/ServersTab.jsx';
 import LogTab from '../components/LogTab.jsx';
 import InstanceSettingsModal from '../components/InstanceSettingsModal.jsx';
 import ProjectFinder from '../components/ProjectFinder.jsx';
 import CrashPanel from '../components/CrashPanel.jsx';
-import MonitorTab from '../components/MonitorTab.jsx';
 import { formatDuration, formatRelativeDate } from '../api/modrinth.js';
 import { formatBytes } from '../utils/formatBytes.js';
 import { stageLabel, stagePercent } from '../utils/launchStages.js';
@@ -30,7 +29,6 @@ const TABS = [
   { id: 'content', label: 'Контент' },
   { id: 'files', label: 'Файлы' },
   { id: 'worlds', label: 'Миры' },
-  { id: 'servers', label: 'Сервера' },
   { id: 'log', label: 'Журнал' },
 ];
 
@@ -103,6 +101,9 @@ export default function Instance({
   const [logView, setLogView] = useState('log'); // 'log' | 'monitor' inside the Журнал tab
   const [logToolbarSlot, setLogToolbarSlot] = useState(null); // where LogTab puts its filters: next to the Журнал/Монитор switch
   const [menuOpen, setMenuOpen] = useState(false);
+  const [accounts, setAccounts] = useState([]);
+  const [pickedAccounts, setPickedAccounts] = useState(null);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [showSettings, setShowSettings] = useState(!!initialShowSettings);
   const [finding, setFinding] = useState(false);
   const [viewProject, setViewProject] = useState(null); // { platform, projectId, type } — a project page opened from the content list
@@ -145,6 +146,30 @@ export default function Instance({
   }
 
   const isRunning = runningIds.has(instance.id);
+
+  useEffect(() => {
+    let alive = true;
+    window.api.auth.listAccounts().then((res) => {
+      if (!alive) return;
+      const list = res?.accounts || [];
+      setAccounts(list);
+      setPickedAccounts((prev) => {
+        if (prev && prev.size) return prev;
+        const main = list.find((a) => a.isMain) || list[0] || account;
+        return new Set([main?.id].filter(Boolean));
+      });
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, [account?.id]);
+
+  const selectedAccountIds = pickedAccounts && pickedAccounts.size ? pickedAccounts : new Set([account?.id].filter(Boolean));
+  function toggleAccount(id) {
+    setPickedAccounts((prev) => {
+      const next = new Set(prev && prev.size ? prev : selectedAccountIds);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next.size ? next : new Set([account?.id].filter(Boolean));
+    });
+  }
 
   useEffect(() => {
     setStatus(isRunning ? 'running' : 'idle');
@@ -215,32 +240,44 @@ export default function Instance({
     clearLog();
     setLaunchKey((k) => k + 1);
     setTab('log');
-    let res;
-    try {
-      res = await window.api.instances.launch(instance.id, quickPlay, forceRestart);
-    } catch (err) {
-      // без этого статус навсегда оставался «Подготовка…» и кнопка «Играть» не включалась
+    const ids = [...selectedAccountIds];
+    if (!ids.length) {
       setStatus('error');
-      setError(String(err?.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
+      setError('Сначала войдите в аккаунт (Настройки или иконка аккаунта в боковой панели).');
       return;
     }
-    if (res.alreadyStarting) return; // this instance is already being launched (double click)
-    if (res.cancelled) { setStatus('idle'); return; }
-    if (!res.ok) {
-      setStatus('error');
-      if (res.error === 'Already running') {
-        // The launcher still tracks a live process for this instance, most
-        // often because the JVM itself hasn't fully exited yet even though
-        // its window is gone (a real, occasionally-seen Java/Minecraft
-        // shutdown hang) — offer a one-click way out instead of forcing the
-        // user to go find the Stop button themselves.
-        setError({ stale: true, quickPlay });
-      } else {
-        setError(res.error);
+    const failures = [];
+    let anyStarted = false;
+    for (const accountId of ids) {
+      let res;
+      try {
+        res = await window.api.instances.launch(instance.id, { ...(quickPlay && typeof quickPlay === 'object' ? quickPlay : {}), accountId }, forceRestart);
+      } catch (err) {
+        // без этого статус навсегда оставался «Подготовка…» и кнопка «Играть» не включалась
+        failures.push(String(err?.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
+        continue;
       }
+      if (res?.alreadyStarting) { anyStarted = true; continue; }
+      if (res?.cancelled) continue;
+      if (!res?.ok) {
+        if (res?.error === 'Already running') continue; // another window of this profile is already starting
+        failures.push(res?.error || 'Не удалось запустить игру');
+        continue;
+      }
+      anyStarted = true;
+      setRunningIds((prev) => new Set(prev).add(instance.id));
+    }
+    if (failures.length && !anyStarted) {
+      setStatus('error');
+      setError(failures[0]);
       return;
     }
-    setRunningIds((prev) => new Set(prev).add(instance.id));
+    if (!anyStarted && failures.length) {
+      setStatus('error');
+      setError(failures[0]);
+      return;
+    }
+    if (anyStarted) setAccountMenuOpen(false);
   }
 
   // Arriving here from a "recent world/server" entry — jump straight into
@@ -310,9 +347,6 @@ export default function Instance({
         </div>
         <div className="instance-hero-info">
           <h1>{instance.name}</h1>
-          {(instance.source === 'modrinth' || instance.source === 'curseforge') && (
-            <PackUpdateRow instance={instance} packInstall={packInstall} onControlInstall={onControlInstall} onUpdatePack={onUpdatePack} />
-          )}
           <div className="meta">
             <span>{instance.loader !== 'vanilla' ? `${cap(instance.loader)} ${instance.mcVersion}` : `Vanilla ${instance.mcVersion}`}</span>
             <span className="dot" />
@@ -341,9 +375,56 @@ export default function Instance({
               <StopIcon width={16} height={16} /> Стоп
             </button>
           ) : (
-            <button className="btn btn-primary" onClick={() => handlePlay()} disabled={busy || !account}>
-              <PlayIcon width={16} height={16} /> {busy ? 'Подготовка…' : 'Играть'}
-            </button>
+            <div className="instance-play-group">
+              <button className="btn btn-primary instance-play-main" onClick={() => handlePlay()} disabled={busy || !account}>
+                <PlayIcon width={16} height={16} /> {busy ? 'Подготовка…' : selectedAccountIds.size > 1 ? `Играть (${selectedAccountIds.size})` : 'Играть'}
+              </button>
+              <button
+                type="button"
+                className={`btn btn-primary instance-play-caret ${accountMenuOpen ? 'open' : ''}`}
+                title="Выбрать аккаунты для запуска"
+                aria-label="Выбрать аккаунты для запуска"
+                onClick={() => setAccountMenuOpen((v) => !v)}
+                disabled={busy}
+              >
+                <ChevronDownIcon width={16} height={16} />
+              </button>
+              {accountMenuOpen && (
+                <>
+                  <div className="play-accounts-backdrop" onClick={() => setAccountMenuOpen(false)} />
+                  <div className="play-accounts-pop" role="menu">
+                    <div className="play-accounts-title">Аккаунты для запуска</div>
+                    <div className="play-accounts-list">
+                      {accounts.map((a) => {
+                        const checked = selectedAccountIds.has(a.id);
+                        return (
+                          <button
+                            key={a.id}
+                            type="button"
+                            role="menuitemcheckbox"
+                            aria-checked={checked}
+                            className={`play-account-row ${checked ? 'checked' : ''}`}
+                            onClick={() => toggleAccount(a.id)}
+                          >
+                            <span className={`play-account-check ${checked ? 'on' : ''}`}>{checked && <CheckIcon width={12} height={12} />}</span>
+                            <span className="play-account-face"><AccountFace account={a} size={28} iconSize={15} /></span>
+                            <span className="play-account-text">
+                              <span className="play-account-name">{a.name}</span>
+                              <span className="play-account-kind">{a.kind === 'microsoft' ? 'Microsoft' : a.kind === 'ely' ? 'ely.by' : 'Оффлайн'}</span>
+                            </span>
+                            {a.id === account?.id && <span className="play-account-current">активный</span>}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="play-accounts-hint">Отметьте несколько аккаунтов — запустится отдельное окно Minecraft для каждого на этой же сборке.</div>
+                    <button type="button" className="btn btn-primary play-accounts-start" onClick={() => handlePlay()}>
+                      Запустить выбранные ({selectedAccountIds.size})
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
           )}
           <button className="btn btn-icon" title="Настройки сборки" onClick={() => setShowSettings(true)}>
             <GearIcon width={18} height={18} />
@@ -410,14 +491,12 @@ export default function Instance({
       )}
       {tab === 'files' && <FilesTab instance={instance} />}
       {tab === 'worlds' && <WorldsTab instance={instance} onPlay={handlePlay} busy={busy} account={account} />}
-      {tab === 'servers' && <ServersTab instance={instance} onPlay={handlePlay} busy={busy} account={account} />}
       {tab === 'log' && (
         <div className="log-tab">
           <div className="log-head-row">
             <div className="log-head-slot" ref={setLogToolbarSlot} />
             <div className="pill-tabs log-view-tabs">
-              <button className={`pill-tab ${logView === 'log' ? 'active' : ''}`} onClick={() => setLogView('log')}>Журнал</button>
-              <button className={`pill-tab ${logView === 'monitor' ? 'active' : ''}`} onClick={() => setLogView('monitor')}>Монитор</button>
+              <button className="pill-tab active" type="button">Журнал</button>
             </div>
           </div>
           {busy && (
@@ -444,18 +523,14 @@ export default function Instance({
               <div className="error-text" style={{ whiteSpace: 'pre-wrap' }}>{error}</div>
             )
           )}
-          {logView === 'monitor' ? (
-            <MonitorTab instance={instance} running={isRunning} onOpenSettings={() => setShowSettings(true)} />
-          ) : (
-            <LogTab
-              instance={instance}
-              liveText={logSnap.text}
-              liveBase={logSnap.base}
-              launchKey={launchKey}
-              toolbarSlot={logToolbarSlot}
-              emptyMessage="Здесь появятся логи после запуска сборки."
-            />
-          )}
+          <LogTab
+            instance={instance}
+            liveText={logSnap.text}
+            liveBase={logSnap.base}
+            launchKey={launchKey}
+            toolbarSlot={logToolbarSlot}
+            emptyMessage="Здесь появятся логи после запуска сборки."
+          />
         </div>
       )}
 

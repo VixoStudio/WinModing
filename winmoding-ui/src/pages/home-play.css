@@ -1,0 +1,135 @@
+/* «Игровой» главный экран: раскладка поверх сцены, без рекламных блоков. */
+
+.main-content.hp-main {
+  padding: 24px 44px 26px !important;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+}
+.main-content.hp-main > * { width: 100%; max-width: none; margin: 0; }
+.main-content.hp-main .hp-root { flex: 1 1 auto; height: auto; min-height: 540px; }
+
+.hp-top-actions { display: flex; align-items: center; gap: 10px; }
+
+.hp-account-chip {
+  display: inline-flex; align-items: center; gap: 8px;
+  height: 42px; padding: 0 14px 0 7px;
+  border-radius: 999px;
+  border: 1.5px solid var(--glass-border);
+  background: var(--glass-bg-soft);
+  -webkit-backdrop-filter: blur(calc(14px * var(--blur-k, 1)));
+  backdrop-filter: blur(calc(14px * var(--blur-k, 1)));
+  color: var(--text);
+  font: inherit; font-size: 13px; font-weight: 700;
+  cursor: pointer;
+  transition: border-color .15s, background .15s, transform .15s;
+}
+.hp-account-chip:hover { border-color: var(--glass-border-strong); background: var(--glass-bg-strong); transform: translateY(-1px); }
+.hp-account-chip img { width: 28px; height: 28px; border-radius: 50%; object-fit: cover; image-rendering: auto; }
+.hp-account-chip-name { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.hp-hero-empty-title { font-size: 16px; font-weight: 800; color: var(--text); }
+.hp-hero-empty-sub { font-size: 12.5px; font-weight: 600; color: var(--text-dim); }
+.hp-hero-empty:hover .hp-hero-empty-title { color: var(--text); }
+
+/* Сцена с своей картинкой: лёгкое затемнение по краям, чтобы карточки читались. */
+.hs-custom::after {
+  content: ''; position: absolute; inset: 0;
+  background:
+    linear-gradient(to bottom, rgba(6, 10, 7, 0.42), rgba(6, 10, 7, 0.08) 42%, rgba(6, 10, 7, 0.5)),
+    linear-gradient(to right, rgba(6, 10, 7, 0.35), transparent 28%, transparent 72%, rgba(6, 10, 7, 0.35));
+}
+
+/* Искры, поднимающиеся над сценой (keyframes не были перенесены из Eternal). */
+@keyframes pm-rise {
+  0% { transform: translate3d(0, 0, 0) scale(.65); opacity: 0; }
+  10% { opacity: .95; }
+  80% { opacity: .7; }
+  100% { transform: translate3d(var(--dx, 0), calc(-1 * var(--rise, 320px)), 0) scale(1); opacity: 0; }
+}
+.hs-sparks i { animation: pm-rise var(--t, 4s) linear var(--d, 0s) infinite; }
+
+/* В тёмных темах карточки на сцене должны быть контрастнее. */
+html[data-style="liquid"] .hp-card {
+  background: rgba(var(--dark-rgb), 0.52);
+  border-color: rgba(var(--accent-light-rgb), 0.22);
+}
+html[data-style="liquid"] .hp-card:hover { border-color: rgba(var(--accent-light-rgb), 0.45); }
+html[data-style="liquid"] .hp-shortcut-icon { background: rgba(255, 255, 255, 0.07); border-color: rgba(255, 255, 255, 0.12); }
+html[data-style="liquid"] .hp-play { background: linear-gradient(120deg, rgba(var(--accent-rgb), 0.2), transparent 60%), rgba(var(--dark-rgb), 0.72); }
+html[data-style="liquid"] .hp-play-name { color: var(--text); }
+html[data-theme="light"] .hp-card { background: rgba(255, 255, 255, 0.82); border-color: rgba(30, 70, 45, 0.14); }
+html[data-theme="light"] .hp-shortcut-icon { background: rgba(30, 70, 45, 0.06); }
+
+@media (max-height: 720px) {
+  .main-content.hp-main { padding-top: 14px !important; padding-bottom: 14px !important; }
+  .main-content.hp-main .hp-root { min-height: 0; }
+}
+@media (max-width: 1060px) {
+  .main-content.hp-main { padding-left: 28px !important; padding-right: 28px !important; }
+  .hp-account-chip-name { display: none; }
+  .hp-account-chip { padding: 0 6px; }
+  /* Блок «Продолжить / Последние сборки» остаётся на экране и на 1024×768. */
+  .hp-stage { grid-template-columns: minmax(150px, 196px) minmax(0, 1fr) minmax(178px, 232px) !important; gap: 14px !important; }
+  .hp-side-right { display: flex !important; }
+  .hp-shortcut { gap: 10px; padding: 7px 10px; }
+  .hp-shortcut-icon { width: 40px; height: 40px; border-radius: 11px; }
+  .hp-shortcut-icon img { width: 28px; height: 28px; }
+  .hp-recent { padding: 12px 10px 8px; }
+  .hp-recent-title { font-size: 13.5px; }
+  .hp-recent-sub { font-size: 11.5px; }
+}
+@media (max-width: 830px) {
+  .hp-stage { grid-template-columns: minmax(150px, 190px) minmax(0, 1fr) !important; }
+  .hp-side-right { display: none !important; }
+}
+
+/* Персонаж появляется только с уже загруженным скином: без кадра со стандартным Стивом. */
+.hp-hero canvas.hp-canvas-loading { opacity: 0; pointer-events: none; }
+.hp-hero canvas.hp-canvas-ready { opacity: 1; transition: opacity .34s ease; }
+.hp-hero canvas.hp-canvas-ready { cursor: grab; }
+.hp-hero canvas.hp-canvas-ready:active { cursor: grabbing; }
+.hp-hero-loader { position: relative; z-index: 2; display: flex; gap: 7px; align-items: center; justify-content: center; }
+.hp-hero-loader span { width: 9px; height: 9px; border-radius: 2px; background: var(--accent-light, #a6f2c9); opacity: .3; animation: hp-loader-dot 1.1s ease-in-out infinite; }
+.hp-hero-loader span:nth-child(2) { animation-delay: .16s; }
+.hp-hero-loader span:nth-child(3) { animation-delay: .32s; }
+@keyframes hp-loader-dot { 0%, 100% { opacity: .25; transform: translateY(0); } 50% { opacity: 1; transform: translateY(-5px); } }
+html[data-reduce-motion="true"] .hp-hero-loader span { animation: none; opacity: .8; }
+.hp-hero-edit {
+  position: absolute; right: 9%; bottom: 15%; z-index: 3; width: 36px; height: 36px; border-radius: 12px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1.5px solid rgba(160, 245, 200, 0.5); background: rgba(7, 19, 14, 0.82); color: #effbf4;
+  -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); cursor: pointer;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(200, 255, 225, 0.12);
+  transition: border-color .15s, color .15s, transform .15s;
+}
+.hp-hero-edit:hover { border-color: var(--accent-light); color: var(--text); transform: translateY(-2px); }
+.hp-hero-empty { z-index: 3; }
+
+/* Верхние действия: импорт и создание сборки — как на экране «Библиотека». */
+.hp-top-import .btn {
+  height: 42px; padding: 0 13px; border-radius: 999px;
+  background: var(--glass-bg-soft); border: 1.5px solid var(--glass-border);
+  color: var(--text); font-size: 13px; font-weight: 700; box-shadow: none;
+  -webkit-backdrop-filter: blur(calc(14px * var(--blur-k, 1))); backdrop-filter: blur(calc(14px * var(--blur-k, 1)));
+}
+.hp-top-import .btn:hover { border-color: var(--glass-border-strong); background: var(--glass-bg-strong); transform: none; }
+.hp-top-create {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: 42px; padding: 0 15px; border-radius: 999px;
+  border: 1.5px solid rgba(var(--accent-light-rgb), 0.55);
+  background: linear-gradient(135deg, var(--accent), var(--accent-light));
+  color: #04170f; font: inherit; font-size: 13px; font-weight: 800; cursor: pointer;
+  box-shadow: 0 8px 22px rgba(var(--accent-rgb), 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  transition: transform .15s, filter .15s;
+}
+.hp-top-create:hover { transform: translateY(-1px); filter: brightness(1.05); }
+@media (max-width: 1180px) {
+  .hp-top-import .btn { width: 42px; padding: 0; font-size: 0; gap: 0; justify-content: center; }
+  .hp-top-import .btn svg:last-child { display: none; }
+  .hp-top-import .btn svg:first-child { width: 17px; height: 17px; }
+}
+@media (max-width: 1060px) {
+  .hp-top-create span { display: none; }
+  .hp-top-create { width: 42px; padding: 0; }
+}

@@ -10,10 +10,10 @@ const WEEKDAYS_LONG = ['понедельник', 'вторник', 'среду',
 const MONTHS_SHORT = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
 
 const PERIODS = [
-  { id: '7', label: '7 дней', days: 7, prev: 'прошлых 7 дней' },
-  { id: '30', label: '30 дней', days: 30, prev: 'прошлых 30 дней' },
-  { id: '90', label: '90 дней', days: 90, prev: 'прошлых 90 дней' },
-  { id: '365', label: '365 дней', days: 365, prev: 'прошлого года' },
+  { id: '7', label: '7 дней', days: 7, prev: 'прошлым 7 дням' },
+  { id: '30', label: '30 дней', days: 30, prev: 'прошлым 30 дням' },
+  { id: '90', label: '90 дней', days: 90, prev: 'прошлым 90 дням' },
+  { id: '365', label: '365 дней', days: 365, prev: 'прошлому году' },
   { id: 'all', label: 'Всё время', days: null },
 ];
 
@@ -62,6 +62,13 @@ function formatShort(ms) {
   return m ? `${h} ч ${m} мин` : `${h} ч`;
 }
 const formatTiny = (ms) => formatShort(ms).replace(' мин', 'м').replace(' ч ', 'ч ');
+const formatLiveClock = (ms) => {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  const h = Math.floor(m / 60);
+  return h > 0 ? `${h}:${String(m % 60).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
+};
 const fmtHour = (h) => `${String(h).padStart(2, '0')}:00`;
 
 // Spreads a session's time over the hours it actually spans.
@@ -150,22 +157,44 @@ function MiniBars({
 
 export default function Stats({ instances, onInstanceChanged }) {
   const [confirmClear, setConfirmClear] = useState(false); // "delete the statistics of this build" is asked twice
+  const [resetAllOpen, setResetAllOpen] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [sessions, setSessions] = useState(null);
   const [deleted, setDeleted] = useState([]); // удалённые сборки: их время остаётся в статистике
+  const [hasActive, setHasActive] = useState(false);
   const [prefs, setPrefs] = useState(loadPrefs);
   const [instanceFilter, setInstanceFilter] = useState('all');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const settingsRef = useContextMenuDismiss(settingsOpen, () => setSettingsOpen(false));
 
   useEffect(() => {
-    window.api.stats.get().then((res) => {
+    let alive = true;
+    const load = () => window.api.stats.get().then((res) => {
+      if (!alive) return;
       setSessions(res.ok ? res.sessions : []);
       setDeleted(res.ok && Array.isArray(res.deleted) ? res.deleted : []);
-    });
-    // The instance list is refreshed by App whenever a game session ends, so
-    // re-reading the history then keeps the chart in step with the totals.
+      setHasActive(!!(res.ok && Array.isArray(res.active) && res.active.length > 0));
+    }).catch(() => {});
+    load();
+    // The instance list is refreshed by App whenever a game session ends (and
+    // every second while a game is running), so re-reading keeps totals in step.
+    return () => { alive = false; };
   }, [instances]);
+
+  // While a game is running the active session is included by stats.get with a live duration;
+  // re-read it every second so totals and the live banner tick in real time.
+  useEffect(() => {
+    if (!hasActive) return undefined;
+    const timer = setInterval(() => {
+      window.api.stats.get().then((res) => {
+        if (!res?.ok) return;
+        setSessions(res.sessions);
+        setDeleted(Array.isArray(res.deleted) ? res.deleted : []);
+        setHasActive(Array.isArray(res.active) && res.active.length > 0);
+      }).catch(() => {});
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [hasActive]);
 
   function updatePrefs(patch) {
     setPrefs((prev) => {
@@ -177,6 +206,32 @@ export default function Stats({ instances, onInstanceChanged }) {
   const toggleBlock = (id) => updatePrefs({ blocks: { ...prefs.blocks, [id]: !prefs.blocks[id] } });
 
   useEffect(() => { setConfirmClear(false); }, [instanceFilter]);
+  useEffect(() => { if (!settingsOpen) setResetAllOpen(false); }, [settingsOpen]);
+
+  const anyRunning = hasActive || (instances || []).some((i) => i.running);
+
+  // Zeroes every build's counters, all recorded sessions and the synced Google bucket.
+  async function resetAllStats() {
+    if (anyRunning || clearing) return;
+    setClearing(true);
+    try {
+      const res = await window.api.stats.resetAll();
+      if (res?.ok) {
+        const fresh = await window.api.stats.get();
+        setSessions(fresh.ok ? fresh.sessions : []);
+        setDeleted(fresh.ok && Array.isArray(fresh.deleted) ? fresh.deleted : []);
+        setHasActive(false);
+        setInstanceFilter('all');
+        setResetAllOpen(false);
+        try {
+          const rows = (await window.api.instances.list()) || [];
+          for (const row of rows) onInstanceChanged?.(row);
+        } catch { /* totals refresh on next visit anyway */ }
+      }
+    } finally {
+      setClearing(false);
+    }
+  }
 
   // Deletes the statistics (time and sessions) of the build picked in "Сборка:"; the build itself stays (a deleted build leaves the lists)
   async function clearSelected() {
@@ -222,14 +277,18 @@ export default function Stats({ instances, onInstanceChanged }) {
     const rangeEnd = addDays(today, 1);
     const list = instanceFilter === 'all' ? sessions : sessions.filter((s) => s.instanceId === instanceFilter);
 
-    // Session history only goes back to the first recorded game, so a 365-day
-    // window on a young history would be a wall of empty bars. The chart starts
-    // at the first recorded day instead (but never narrower than two weeks).
+    // Session history only goes back to the first recorded game, so a long
+    // window on a young history would be a wall of empty bars: it starts at the
+    // first recorded day instead (never narrower than two weeks). With no
+    // history at all there is nothing to trim to — show the whole selected period.
     const histStart = startOfDay(list.reduce((m, s) => Math.min(m, s.start), Date.now()));
     const nominalStart = periodDef.days ? addDays(today, -(periodDef.days - 1)) : null;
     let rangeStart;
-    if (periodDef.days) rangeStart = Math.max(nominalStart, Math.min(histStart, addDays(today, -13)));
-    else rangeStart = Math.min(histStart, addDays(today, -29));
+    if (periodDef.days) {
+      rangeStart = list.length === 0
+        ? nominalStart
+        : Math.max(nominalStart, Math.min(histStart, addDays(today, -13)));
+    } else rangeStart = Math.min(histStart, addDays(today, -29));
     const trimmed = nominalStart !== null && rangeStart > nominalStart && list.length > 0;
     const span = Math.round((rangeEnd - rangeStart) / DAY);
 
@@ -345,6 +404,8 @@ export default function Stats({ instances, onInstanceChanged }) {
 
   const delta = periodDef.days && model.prevMs > 0 ? Math.round(((model.periodMs - model.prevMs) / model.prevMs) * 100) : null;
   const avgPerActiveDay = model.activeDays ? model.periodMs / model.activeDays : 0;
+  const liveSessions = (sessions || []).filter((s) => s.active);
+  const liveMs = liveSessions.reduce((sum, s) => sum + (s.durationMs || 0), 0);
 
   const cards = [
     { label: instanceFilter === 'all' ? 'Всего в игре' : 'Всего в этой сборке', value: model.allTimeMs, format: formatTiny },
@@ -391,6 +452,25 @@ export default function Stats({ instances, onInstanceChanged }) {
                   </label>
                 ))}
                 <button className="btn-text" style={{ marginTop: 6 }} onClick={() => updatePrefs({ blocks: DEFAULT_PREFS.blocks })}>Показать всё</button>
+                <div className="stats-settings-sep" />
+                {resetAllOpen ? (
+                  <div className="stats-reset-confirm">
+                    <span>{anyRunning ? 'Сначала остановите игру — статистика активной сессии ещё записывается.' : 'Удалить всю историю сессий и обнулить время всех сборок? Это действие нельзя отменить.'}</span>
+                    <div className="stats-reset-actions">
+                      <button className="btn btn-danger" onClick={resetAllStats} disabled={clearing || anyRunning}>{clearing ? 'Сбрасываем…' : 'Да, сбросить всё'}</button>
+                      <button className="btn" onClick={() => setResetAllOpen(false)} disabled={clearing}>Отмена</button>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    className="btn-text stats-reset-btn"
+                    onClick={() => setResetAllOpen(true)}
+                    disabled={anyRunning}
+                    title={anyRunning ? 'Сначала остановите игру' : 'Удалить все сессии и обнулить время всех сборок'}
+                  >
+                    Сбросить всю статистику…
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -398,8 +478,15 @@ export default function Stats({ instances, onInstanceChanged }) {
       </div>
 
       <div className="hint-text" style={{ margin: '-10px 0 14px' }}>
-        Статистика записывает игровые сессии и сохраняется по аккаунту. Войдите по Google-почте в «Настройки → Статистика Google», чтобы синхронизировать её между устройствами.
+        Статистика записывает игровые сессии и сохраняется по аккаунту. Укажите почту (и при желании кодовое слово) в «Настройки → Облачная статистика», чтобы синхронизировать её между устройствами.
       </div>
+
+      {liveSessions.length > 0 && (
+        <div className="stats-live-banner" role="status">
+          <span className="stats-live-dot" />
+          Сейчас в игре{liveSessions.length > 1 ? ` (${liveSessions.length})` : ''}: <strong>{formatLiveClock(liveMs)}</strong> — сессия записывается и время обновляется каждую секунду.
+        </div>
+      )}
 
       <div className="stats-toolbar">
         <div className="select-chip">

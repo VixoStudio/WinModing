@@ -21,7 +21,10 @@ pub use args::{assemble_command, classpath_separator, HostEnv, LaunchTokens};
 pub use install::{ensure_libraries, install_vanilla, InstallProgress, InstallReport};
 pub use loader::{resolve_document, resolve_loader_version};
 pub use memory::{gc_flags, memory_flags, plan_heap, select_gc};
-pub use process::{spawn_game, LogLine, RunningGames};
+pub use process::{
+    find_running_instances, kill_pids, live_java_pids, running_started_ms, spawn_game, LogLine,
+    RunningGames,
+};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

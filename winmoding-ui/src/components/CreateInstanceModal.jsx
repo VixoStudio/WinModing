@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import Select, { LOADER_OPTIONS } from './Select.jsx';
 import IconBuilder from './IconBuilder.jsx';
 import IconFilePicker from './IconFilePicker.jsx';
+import { bakeIconPng, pushRecentIconConfig, randomIconPair } from '../utils/iconGenerator.js';
 
 export default function CreateInstanceModal({ onClose, onCreated }) {
   const [manifest, setManifest] = useState(null);
@@ -17,10 +18,17 @@ export default function CreateInstanceModal({ onClose, onCreated }) {
   const [loaderLoading, setLoaderLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
-  const [iconLayers, setIconLayers] = useState(null);
+  const [iconConfig, setIconConfig] = useState(() => randomIconPair());
+  const [generatedIcon, setGeneratedIcon] = useState(null);
   const [draftIcon, setDraftIcon] = useState(null);
   const [iconBusy, setIconBusy] = useState(false);
   const [iconError, setIconError] = useState(null);
+
+  useEffect(() => {
+    let alive = true;
+    bakeIconPng(iconConfig).then((url) => { if (alive) setGeneratedIcon(url); }).catch(() => {});
+    return () => { alive = false; };
+  }, [iconConfig.backgroundId, iconConfig.symbolId]);
 
   async function pickIcon() {
     setIconBusy(true);
@@ -29,7 +37,6 @@ export default function CreateInstanceModal({ onClose, onCreated }) {
       const result = await window.api.instances.pickDraftIcon();
       if (result.ok) {
         setDraftIcon(result);
-        setIconLayers(null);
       } else if (!result.canceled) {
         setIconError(result.error || 'Не удалось открыть иконку.');
       }
@@ -40,11 +47,19 @@ export default function CreateInstanceModal({ onClose, onCreated }) {
     }
   }
 
-  function changeIconLayers(layers) {
-    setIconLayers(layers);
+  function changeIconConfig(next) {
+    setIconConfig(next);
     setDraftIcon(null);
     setIconError(null);
   }
+
+  useEffect(() => {
+    function onKey(e) {
+      if (e.key === 'Escape' && !busy) { e.preventDefault(); onClose?.(); }
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [busy, onClose]);
 
   useEffect(() => {
     window.api.mc.versionManifest().then((m) => {
@@ -100,18 +115,19 @@ export default function CreateInstanceModal({ onClose, onCreated }) {
     if (!name.trim()) { setError('Придумайте название сборки'); return; }
     if (!isHorizon && !mcVersion) { setError('Выберите версию Minecraft'); return; }
     if (needsLoaderVersion && !loaderVersion) { setError('Выберите версию загрузчика'); return; }
-    if (iconLayers?.wormId && !iconLayers.backgroundId) { setIconError('Выберите фон для червяка.'); return; }
     setBusy(true);
     try {
       const game = isHorizon
         ? { loader: 'horizon' }
         : { mcVersion, loader, loaderVersion: loader === 'vanilla' ? null : loaderVersion };
+      let iconToken = draftIcon?.token || null;
+      if (!iconToken) iconToken = await bakeIconPng(iconConfig);
       const instance = await window.api.instances.create({
         name: name.trim(),
         ...game,
-        iconToken: draftIcon?.token,
-        iconLayers: iconLayers?.backgroundId ? iconLayers : null,
+        iconToken,
       });
+      if (!draftIcon) pushRecentIconConfig(iconConfig);
       onCreated(instance);
     } catch (e) {
       setError(e.message);
@@ -122,8 +138,23 @@ export default function CreateInstanceModal({ onClose, onCreated }) {
 
   return (
     <div className="modal-overlay" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
+      <div className="modal create-modal" onClick={(e) => e.stopPropagation()}>
         <h2>Создать сборку</h2>
+
+        <div className="create-icon-hero" role="group" aria-label="Иконка сборки">
+          <IconFilePicker icon={draftIcon?.icon || generatedIcon} onClick={pickIcon} disabled={busy || iconBusy} />
+          <div className="create-icon-title">Иконка сборки</div>
+          <div className="create-icon-sub">Сгенерируйте из фона и символа или выберите свой файл</div>
+          <IconBuilder
+            value={iconConfig}
+            onChange={changeIconConfig}
+            preview={generatedIcon}
+            disabled={busy || iconBusy}
+            title="Сгенерировать иконку"
+            showPreview={false}
+          />
+          {iconError && <div className="error-text">{iconError}</div>}
+        </div>
 
         <div className="field">
           <label>Название</label>
@@ -196,13 +227,6 @@ export default function CreateInstanceModal({ onClose, onCreated }) {
             )}
           </div>
         )}
-
-        <div className="field" role="group" aria-label="Иконка сборки">
-          <div className="settings-block-label">Иконка</div>
-          <IconFilePicker icon={draftIcon?.icon} onClick={pickIcon} disabled={busy || iconBusy} />
-          <IconBuilder layers={iconLayers} onChange={changeIconLayers} disabled={busy || iconBusy} />
-          {iconError && <div className="error-text">{iconError}</div>}
-        </div>
 
         {error && <div className="error-text">{error}</div>}
 

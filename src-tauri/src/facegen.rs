@@ -1,28 +1,61 @@
-//! Local Steve/Alex-style faces when skin CDNs are unreachable (common on RU IPs).
+//! Flat 2D player faces from skin textures (64×64 PNG, nearest-neighbour upscale).
 
 use std::io::Cursor;
 
-use image::{imageops, DynamicImage, GenericImageView, ImageBuffer, ImageFormat, Rgba};
+use image::{imageops, DynamicImage, ImageBuffer, ImageFormat, Rgba};
 
-/// Crop the front head (+ hat overlay) from a classic/slim Minecraft skin PNG → 64×64.
+/// Crop the flat 2D front face of a classic/slim Minecraft skin and upscale it
+/// to a 64×64 RGBA PNG. Base head is at (8,8) 8×8 and the hat overlay at (40,8) 8×8.
 pub fn face_from_skin_png(skin_bytes: &[u8]) -> Option<Vec<u8>> {
-    let img = image::load_from_memory(skin_bytes).ok()?;
+    let img = image::load_from_memory(skin_bytes).ok()?.to_rgba8();
     let (w, h) = img.dimensions();
     if w < 64 || h < 32 {
         return None;
     }
-    // Classic skin head front is at (8,8) size 8×8; hat overlay at (40,8).
-    let scale = w / 64;
-    let hx = 8 * scale;
-    let hy = 8 * scale;
-    let hs = 8 * scale;
-    let ox = 40 * scale;
-    let oy = 8 * scale;
-    let head = img.crop_imm(hx, hy, hs, hs);
-    let hat = img.crop_imm(ox, oy, hs, hs);
-    let mut composed = head.to_rgba8();
-    imageops::overlay(&mut composed, &hat.to_rgba8(), 0, 0);
-    let scaled = imageops::resize(&composed, 64, 64, imageops::FilterType::Nearest);
+    let scale = (w / 64).max(1);
+    let has_outer = h >= 64 * scale;
+    let texel = |ux: u32, uy: u32| -> Rgba<u8> {
+        let x = (ux * scale).min(w - 1);
+        let y = (uy * scale).min(h - 1);
+        *img.get_pixel(x, y)
+    };
+
+    let mut face: ImageBuffer<Rgba<u8>, Vec<u8>> =
+        ImageBuffer::from_pixel(8, 8, Rgba([0u8, 0, 0, 0]));
+    for y in 0..8u32 {
+        for x in 0..8u32 {
+            let base = texel(8 + x, 8 + y);
+            if !has_outer {
+                face.put_pixel(x, y, base);
+                continue;
+            }
+            let top = texel(40 + x, 8 + y);
+            let fa = top[3] as f32 / 255.0;
+            let ba = base[3] as f32 / 255.0;
+            let oa = fa + ba * (1.0 - fa);
+            if oa <= 0.0 {
+                face.put_pixel(x, y, Rgba([0, 0, 0, 0]));
+                continue;
+            }
+            let mix = |c1: u8, c2: u8| -> u8 {
+                (((c1 as f32 * fa) + (c2 as f32 * ba * (1.0 - fa))) / oa)
+                    .round()
+                    .clamp(0.0, 255.0) as u8
+            };
+            face.put_pixel(
+                x,
+                y,
+                Rgba([
+                    mix(top[0], base[0]),
+                    mix(top[1], base[1]),
+                    mix(top[2], base[2]),
+                    (oa * 255.0).round().clamp(0.0, 255.0) as u8,
+                ]),
+            );
+        }
+    }
+
+    let scaled = imageops::resize(&face, 64, 64, imageops::FilterType::Nearest);
     encode_png(&DynamicImage::ImageRgba8(scaled))
 }
 
@@ -106,5 +139,33 @@ mod tests {
         assert_eq!(&bytes[0..8], b"\x89PNG\r\n\x1a\n");
         let other = procedural_face_png("Alex");
         assert_ne!(bytes, other);
+    }
+
+    #[test]
+    fn face_from_skin_is_flat_2d_front_face() {
+        let mut skin: ImageBuffer<Rgba<u8>, Vec<u8>> =
+            ImageBuffer::from_pixel(64, 64, Rgba([0, 0, 0, 0]));
+        for y in 0..8u32 {
+            for x in 0..8u32 {
+                let color = match (x, y) {
+                    (0, 0) => Rgba([255, 0, 0, 255]),
+                    (7, 7) => Rgba([0, 255, 0, 255]),
+                    _ => Rgba([10, 20, 30, 255]),
+                };
+                skin.put_pixel(8 + x, 8 + y, color);
+            }
+        }
+        // Hat overlay on the top-left texel: opaque blue wins over the base red.
+        skin.put_pixel(40, 8, Rgba([0, 0, 255, 255]));
+        let skin_bytes = encode_png(&DynamicImage::ImageRgba8(skin)).unwrap();
+        let face_bytes = face_from_skin_png(&skin_bytes).unwrap();
+        let out = image::load_from_memory(&face_bytes).unwrap().to_rgba8();
+        assert_eq!(out.dimensions(), (64, 64));
+        assert_eq!(*out.get_pixel(0, 0), Rgba([0, 0, 255, 255]));
+        assert_eq!(*out.get_pixel(63, 63), Rgba([0, 255, 0, 255]));
+        assert_eq!(*out.get_pixel(32, 32), Rgba([10, 20, 30, 255]));
+        // Every pixel belongs to the flat 8×8 → 64×64 nearest-neighbour grid.
+        assert_eq!(*out.get_pixel(7, 7), Rgba([0, 0, 255, 255]));
+        assert_eq!(*out.get_pixel(56, 56), Rgba([0, 255, 0, 255]));
     }
 }

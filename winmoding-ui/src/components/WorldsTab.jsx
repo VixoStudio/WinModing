@@ -1,15 +1,13 @@
 import { useEffect, useState } from 'react';
 import {
-  GlobeIcon, TrashIcon, FolderIcon, PlayIcon, PinIcon, MapIcon,
+  GlobeIcon, TrashIcon, FolderIcon, PlayIcon, PinIcon,
 } from './Icons.jsx';
-import WorldMapModal from './WorldMapModal.jsx';
 import { formatBytes } from '../utils/formatBytes.js';
 import { wmConfirm, wmAlert } from '../utils/dialog.js';
 
 export default function WorldsTab({ instance, onPlay, busy, account }) {
   const [saves, setSaves] = useState(null);
   const [sizes, setSizes] = useState({});
-  const [mapWorld, setMapWorld] = useState(null);
 
   function load() {
     window.api.instances.listSaves(instance.id).then(setSaves);
@@ -23,7 +21,8 @@ export default function WorldsTab({ instance, onPlay, busy, account }) {
 
   async function remove(name) {
     if (!await wmConfirm(`Удалить мир «${name}»? Это необратимо.`)) return;
-    await window.api.instances.deleteSave(instance.id, name);
+    const res = await window.api.instances.deleteSave(instance.id, name);
+    if (!res?.ok) { await wmAlert(res?.error || 'Не удалось удалить мир.'); return; }
     load();
   }
 
@@ -73,10 +72,7 @@ export default function WorldsTab({ instance, onPlay, busy, account }) {
             >
               <PinIcon width={16} height={16} />
             </button>
-            <button className="btn" style={{ padding: '8px 14px' }} title="Карта мира с высоты" onClick={() => setMapWorld(s.name)}>
-              <MapIcon width={15} height={15} /> Карта
-            </button>
-            <button className="icon-btn" title="Открыть папку" onClick={async () => {
+            <button className="icon-btn" title="Открыть папку мира" onClick={async () => {
               const res = await window.api.instances.openFolder(instance.id, `saves/${s.name}`);
               if (res && !res.ok) await wmAlert(`Не удалось открыть папку: ${res.error}`);
             }}>
@@ -97,7 +93,6 @@ export default function WorldsTab({ instance, onPlay, busy, account }) {
           </div>
         </div>
       ))}
-      {mapWorld && <WorldMapModal instanceId={instance.id} world={mapWorld} onClose={() => setMapWorld(null)} />}
     </div>
   );
 }

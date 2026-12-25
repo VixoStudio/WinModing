@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
 import OptimizeModal from './OptimizeModal.jsx';
-import ModPresetsModal from './ModPresetsModal.jsx';
 import {
   SearchIcon, UploadIcon, DownloadIcon, RefreshIcon, TrashIcon, BoxIcon,
 } from './Icons.jsx';
@@ -86,7 +85,12 @@ export default function ContentTab({ instance, onFindProjects, onOpenProject, re
 
   async function addFiles(kind) {
     const res = await window.api.content.addFiles(instance.id, kind);
-    if (res.ok && res.added.length) load();
+    if (res?.ok) {
+      if (res.added?.length) load();
+      return;
+    }
+    if (res?.canceled) return;
+    setDropError(res?.error || 'Не удалось добавить файлы.');
   }
 
   function handleDragOver(e) {
@@ -229,8 +233,9 @@ export default function ContentTab({ instance, onFindProjects, onOpenProject, re
         <button className="btn" onClick={() => addFiles(addKind)}>
           <UploadIcon width={16} height={16} /> Добавить файлы
         </button>
-        <button className="btn" onClick={() => setPresetModal('list')}>
-          Пресеты
+        <button className="btn" onClick={() => setPresetModal('optimize')} disabled={instance.loader === 'vanilla'}
+          title={instance.loader === 'vanilla' ? 'Оптимизация доступна для Fabric, Quilt, Forge и NeoForge' : 'Подобрать и установить оптимизационные моды'}>
+          Оптимизация
         </button>
         <button className="btn btn-primary" onClick={onFindProjects}>
           <SearchIcon width={16} height={16} /> Найти проекты
@@ -384,20 +389,10 @@ export default function ContentTab({ instance, onFindProjects, onOpenProject, re
           })}
         </div>
       )}
-      {presetModal === 'list' && (
-        <ModPresetsModal
-          key={instance.id}
-          instance={instance}
-          items={items}
-          onClose={() => setPresetModal(null)}
-          onOptimize={() => setPresetModal('optimize')}
-          onInstalled={load}
-        />
-      )}
       {presetModal === 'optimize' && (
         <OptimizeModal
           instance={instance}
-          onClose={() => setPresetModal('list')}
+          onClose={() => setPresetModal(null)}
           onInstalled={load}
         />
       )}

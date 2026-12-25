@@ -16,14 +16,8 @@ export default function CreateFolderModal({ instanceA, instanceB, onClose, onCre
     e.preventDefault();
     if (locked || (merging && !name.trim())) return;
     setError(null);
-    const iconLayers = iconDraft?.iconLayers;
-    if (iconLayers?.overlayId && !iconLayers.backgroundId) {
-      setError('Выберите фон для значка папки.');
-      return;
-    }
     const appearance = {
-      iconToken: iconDraft?.iconToken,
-      iconLayers: iconLayers?.backgroundId ? iconLayers : null,
+      iconToken: iconDraft?.iconToken || iconDraft?.icon,
     };
     setBusy(true);
     try {

@@ -164,11 +164,18 @@ pub fn save(paths: &AppPaths, settings: &LauncherSettings) -> Result<(), Launche
 }
 
 pub fn java_path_for(settings: &LauncherSettings, major: u32) -> Option<String> {
+    let extract = |value: &serde_json::Value| -> Option<String> {
+        value
+            .get("path")
+            .or(Some(value))
+            .and_then(|value| value.as_str())
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
     settings
         .java_paths
         .get(&major.to_string())
-        .and_then(|value| value.get("path").or(Some(value)))
-        .and_then(|value| value.as_str())
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
+        .and_then(extract)
+        .or_else(|| settings.java_paths.get("default").and_then(extract))
+        .or_else(|| settings.java_paths.values().find_map(extract))
 }

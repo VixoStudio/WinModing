@@ -1,5 +1,7 @@
+﻿use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use serde::Serialize;
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
@@ -52,16 +54,30 @@ impl RunningChild {
     }
 }
 
+/// Wall-clock playtime for one profile. It starts with the first launch and is
+/// credited exactly once when the last launch of the profile exits, so running
+/// two accounts at once never doubles (or loses) playtime.
+struct ProfileClock {
+    since: Instant,
+    credited_secs: u64,
+}
+
+#[derive(Default)]
+struct GamesState {
+    children: HashMap<String, Vec<RunningChild>>,
+    clocks: HashMap<String, ProfileClock>,
+}
+
 /// Tracks every running Minecraft process. Several accounts may run the same
 /// profile at once, so one instance can own multiple child processes keyed by
 /// their unique `launch_id`.
 #[derive(Clone, Default)]
 pub struct RunningGames {
-    inner: Arc<Mutex<std::collections::HashMap<String, Vec<RunningChild>>>>,
+    inner: Arc<Mutex<GamesState>>,
 }
 
 impl RunningGames {
-    fn lock(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, Vec<RunningChild>>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, GamesState> {
         self.inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -70,8 +86,8 @@ impl RunningGames {
     /// Update cached exit codes for every tracked process. Entries stay in the map
     /// until the owning watcher consumes the exit via `finish_launch`.
     pub fn reap(&self) {
-        let mut map = self.lock();
-        for children in map.values_mut() {
+        let mut state = self.lock();
+        for children in state.children.values_mut() {
             for entry in children.iter_mut() {
                 entry.refresh();
             }
@@ -80,16 +96,16 @@ impl RunningGames {
 
     /// True when at least one live process is running for this profile.
     pub fn contains(&self, instance_id: &str) -> bool {
-        let mut map = self.lock();
-        map.get_mut(instance_id).is_some_and(|children| {
+        let mut state = self.lock();
+        state.children.get_mut(instance_id).is_some_and(|children| {
             children.iter_mut().any(|entry| entry.is_running())
         })
     }
 
     /// Number of live processes for this profile.
     pub fn count(&self, instance_id: &str) -> usize {
-        let mut map = self.lock();
-        let Some(children) = map.get_mut(instance_id) else {
+        let mut state = self.lock();
+        let Some(children) = state.children.get_mut(instance_id) else {
             return 0;
         };
         let mut count = 0;
@@ -103,8 +119,8 @@ impl RunningGames {
 
     /// True when any tracked process (any profile) is still running.
     pub fn any_running(&self) -> bool {
-        let mut map = self.lock();
-        for children in map.values_mut() {
+        let mut state = self.lock();
+        for children in state.children.values_mut() {
             for entry in children.iter_mut() {
                 if entry.is_running() {
                     return true;
@@ -117,21 +133,23 @@ impl RunningGames {
     /// Map membership only (may include processes that exited but were not consumed yet).
     pub fn is_tracked(&self, instance_id: &str) -> bool {
         self.lock()
+            .children
             .get(instance_id)
             .is_some_and(|children| !children.is_empty())
     }
 
     pub fn is_tracked_launch(&self, instance_id: &str, launch_id: &str) -> bool {
         self.lock()
+            .children
             .get(instance_id)
             .is_some_and(|children| children.iter().any(|entry| entry.launch_id == launch_id))
     }
 
     /// Whether `launch_id` is the oldest live process of the profile. Used so
-    /// playtime is counted once even when several accounts run together.
+    /// playtime is written periodically by a single watcher.
     pub fn is_primary(&self, instance_id: &str, launch_id: &str) -> bool {
-        let mut map = self.lock();
-        let Some(children) = map.get_mut(instance_id) else {
+        let mut state = self.lock();
+        let Some(children) = state.children.get_mut(instance_id) else {
             return false;
         };
         for entry in children.iter_mut() {
@@ -142,10 +160,25 @@ impl RunningGames {
         false
     }
 
+    /// Write-ahead playtime credit: returns the whole seconds elapsed on the
+    /// profile clock since the previous credit and marks them as credited.
+    pub fn claim_playtime(&self, instance_id: &str) -> u64 {
+        let mut state = self.lock();
+        let Some(clock) = state.clocks.get_mut(instance_id) else {
+            return 0;
+        };
+        let elapsed = clock.since.elapsed().as_secs();
+        let due = elapsed.saturating_sub(clock.credited_secs);
+        if due > 0 {
+            clock.credited_secs = elapsed;
+        }
+        due
+    }
+
     /// PID of the oldest live process of the profile (for Discord presence handoff).
     pub fn first_pid(&self, instance_id: &str) -> Option<u32> {
-        let mut map = self.lock();
-        let children = map.get_mut(instance_id)?;
+        let mut state = self.lock();
+        let children = state.children.get_mut(instance_id)?;
         for entry in children.iter_mut() {
             if entry.is_running() {
                 return Some(entry.pid);
@@ -157,8 +190,8 @@ impl RunningGames {
     /// Ask every live process of the profile to terminate. Entries stay tracked so
     /// their watchers can report the stop and run the post-exit hook exactly once.
     pub async fn stop(&self, instance_id: &str) -> Result<(), LauncherError> {
-        let mut map = self.lock();
-        let Some(children) = map.get_mut(instance_id) else {
+        let mut state = self.lock();
+        let Some(children) = state.children.get_mut(instance_id) else {
             return Ok(());
         };
         for entry in children.iter_mut() {
@@ -173,8 +206,8 @@ impl RunningGames {
 
     /// Poll one launch of an instance. Returns its exit info once it has ended.
     pub fn poll_exit(&self, instance_id: &str, launch_id: &str) -> Option<LaunchExit> {
-        let mut map = self.lock();
-        let children = map.get_mut(instance_id)?;
+        let mut state = self.lock();
+        let children = state.children.get_mut(instance_id)?;
         let entry = children
             .iter_mut()
             .find(|entry| entry.launch_id == launch_id)?;
@@ -186,20 +219,194 @@ impl RunningGames {
         })
     }
 
+    /// Remove a finished launch entry, report how many launch entries remain for
+    /// the profile, and — once the last one is gone — return the uncredited
+    /// seconds of the profile wall-clock interval so they can be written exactly.
+    pub fn finish_launch_with_remaining_secs(
+        &self,
+        instance_id: &str,
+        launch_id: &str,
+    ) -> (usize, u64) {
+        let mut state = self.lock();
+        let remaining = match state.children.get_mut(instance_id) {
+            Some(children) => {
+                children.retain(|entry| entry.launch_id != launch_id);
+                if children.is_empty() {
+                    state.children.remove(instance_id);
+                    0
+                } else {
+                    children.len()
+                }
+            }
+            None => 0,
+        };
+        if remaining == 0 {
+            let credit = state
+                .clocks
+                .remove(instance_id)
+                .map(|clock| {
+                    clock
+                        .since
+                        .elapsed()
+                        .as_secs()
+                        .saturating_sub(clock.credited_secs)
+                })
+                .unwrap_or(0);
+            (0, credit)
+        } else {
+            (remaining, 0)
+        }
+    }
+
     /// Remove a finished launch entry and return how many launch entries remain
     /// for the profile (still waiting for their own watcher to finish).
     pub fn finish_launch(&self, instance_id: &str, launch_id: &str) -> usize {
-        let mut map = self.lock();
-        let Some(children) = map.get_mut(instance_id) else {
-            return 0;
-        };
-        children.retain(|entry| entry.launch_id != launch_id);
-        let remaining = children.len();
-        if remaining == 0 {
-            map.remove(instance_id);
-        }
-        remaining
+        self.finish_launch_with_remaining_secs(instance_id, launch_id)
+            .0
     }
+}
+
+/// True when a command line mentions the instance folder as a whole path,
+/// not just as a prefix of a sibling folder (`survival` vs `survival-hardcore`).
+fn cmd_mentions_dir(cmd: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let bytes = cmd.as_bytes();
+    for (start, _) in cmd.match_indices(needle) {
+        let end = start + needle.len();
+        // Non-ASCII bytes belong to a longer name too (e.g. Cyrillic suffix):
+        // only ASCII separators count as a path boundary.
+        let boundary = |b: u8| b < 0x80 && !b.is_ascii_alphanumeric() && !matches!(b, b'_' | b'-' | b'.');
+        let before_ok = start == 0 || boundary(bytes[start - 1]);
+        let after_ok = end >= bytes.len() || boundary(bytes[end]);
+        if before_ok && after_ok {
+            return true;
+        }
+    }
+    false
+}
+
+/// Find live Java processes whose command line mentions the given instance folder.
+/// Used to recognise Minecraft windows that were started before a launcher restart.
+pub fn live_java_pids(instance_dir: &Path) -> Vec<u32> {
+    let needle = instance_dir
+        .to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let system = sysinfo::System::new_all();
+    let mut pids = Vec::new();
+    for (pid, process) in system.processes() {
+        let name = process.name().to_string_lossy().to_ascii_lowercase();
+        if !name.contains("java") {
+            continue;
+        }
+        let cmd = process
+            .cmd()
+            .iter()
+            .map(|part| part.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join(" ")
+            .replace('/', "\\")
+            .to_ascii_lowercase();
+        if cmd_mentions_dir(&cmd, &needle) {
+            pids.push(pid.as_u32());
+        }
+    }
+    pids
+}
+
+/// Start time (milliseconds since the Unix epoch) of the oldest live Java process of an instance.
+pub fn running_started_ms(instance_dir: &Path) -> Option<u64> {
+    let needle = instance_dir
+        .to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase();
+    if needle.is_empty() {
+        return None;
+    }
+    let system = sysinfo::System::new_all();
+    let mut oldest: Option<u64> = None;
+    for process in system.processes().values() {
+        let name = process.name().to_string_lossy().to_ascii_lowercase();
+        if !name.contains("java") {
+            continue;
+        }
+        let cmd = process
+            .cmd()
+            .iter()
+            .map(|part| part.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join(" ")
+            .replace('/', "\\")
+            .to_ascii_lowercase();
+        if !cmd_mentions_dir(&cmd, &needle) {
+            continue;
+        }
+        let started = process.start_time();
+        if started == 0 {
+            continue;
+        }
+        let ms = started.saturating_mul(1000);
+        oldest = Some(oldest.map_or(ms, |current| current.min(ms)));
+    }
+    oldest
+}
+
+pub fn kill_pids(pids: &[u32]) {
+    if pids.is_empty() {
+        return;
+    }
+    let system = sysinfo::System::new_all();
+    for pid in pids {
+        if let Some(process) = system.process(sysinfo::Pid::from_u32(*pid)) {
+            let _ = process.kill_with(sysinfo::Signal::Kill);
+        }
+    }
+}
+
+pub fn find_running_instances(
+    instances: &[(String, std::path::PathBuf)],
+) -> std::collections::HashSet<String> {
+    let mut found = std::collections::HashSet::new();
+    let mut needles: Vec<(String, String)> = instances
+        .iter()
+        .map(|(id, dir)| {
+            (
+                id.clone(),
+                dir.to_string_lossy().replace('/', "\\").to_ascii_lowercase(),
+            )
+        })
+        .filter(|(_, needle)| !needle.is_empty())
+        .collect();
+    if needles.is_empty() {
+        return found;
+    }
+    let system = sysinfo::System::new_all();
+    for process in system.processes().values() {
+        let name = process.name().to_string_lossy().to_ascii_lowercase();
+        if !name.contains("java") {
+            continue;
+        }
+        let cmd = process
+            .cmd()
+            .iter()
+            .map(|part| part.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join(" ")
+            .replace('/', "\\")
+            .to_ascii_lowercase();
+        for (id, needle) in &needles {
+            if cmd_mentions_dir(&cmd, needle) {
+                found.insert(id.clone());
+            }
+        }
+    }
+    needles.clear();
+    found
 }
 
 pub async fn spawn_game(
@@ -242,8 +449,9 @@ pub async fn spawn_game(
     let stderr = child.stderr.take();
     pump(instance_id, "stdout", stdout, logs.clone());
     pump(instance_id, "stderr", stderr, logs);
-    games
-        .lock()
+    let mut state = games.lock();
+    state
+        .children
         .entry(instance_id.to_string())
         .or_default()
         .push(RunningChild {
@@ -253,6 +461,14 @@ pub async fn spawn_game(
             exit: None,
             stop_requested: false,
         });
+    state
+        .clocks
+        .entry(instance_id.to_string())
+        .or_insert_with(|| ProfileClock {
+            since: Instant::now(),
+            credited_secs: 0,
+        });
+    drop(state);
     Ok(pid)
 }
 
@@ -297,4 +513,26 @@ where
 
 pub fn working_dir_exists(path: &Path) -> bool {
     path.is_dir()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cmd_mentions_dir;
+
+    #[test]
+    fn instance_dir_matches_only_its_own_path() {
+        let survival = r"c:\users\admin\appdata\local\winmoding\instances\survival";
+        let hardcore = r"c:\users\admin\appdata\local\winmoding\instances\survival-hardcore";
+        let cmd_hardcore = format!("javaw.exe --gameDir {hardcore}");
+        assert!(!cmd_mentions_dir(&cmd_hardcore, survival));
+        assert!(cmd_mentions_dir(&cmd_hardcore, hardcore));
+        let cmd_survival = format!("javaw.exe --gameDir \"{survival}\" --width 1280");
+        assert!(cmd_mentions_dir(&cmd_survival, survival));
+        let cmd_natives = format!("javaw.exe -Djava.library.path={survival}\\natives\\abc");
+        assert!(cmd_mentions_dir(&cmd_natives, survival));
+        let cmd_other = r"javaw.exe --gameDir c:\users\admin\appdata\local\winmoding\instances\survival2";
+        assert!(!cmd_mentions_dir(cmd_other, survival));
+        let cmd_cyr = "javaw.exe --gameDir c:\\users\\admin\\appdata\\local\\winmoding\\instances\\survivalтест";
+        assert!(!cmd_mentions_dir(cmd_cyr, survival));
+    }
 }

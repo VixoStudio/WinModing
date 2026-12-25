@@ -21,7 +21,7 @@ export const THEMES = [
 ];
 
 export const DEFAULT_APPEARANCE = {
-  theme: 'winmoding', accentColor: 'green', accentCustom: '#2fa86b', uiMode: 'old', avatarMode: 'classic', interfaceStyle: 'liquid', glassOpacity: 50, glassBlur: 50, bgFile: null, bgDim: 50, bgBlur: 0, uiScale: 100, density: 'normal',
+  theme: 'winmoding', accentColor: 'green', accentCustom: '#2fa86b', uiMode: 'old', avatarMode: 'skin', interfaceStyle: 'liquid', glassOpacity: 50, glassBlur: 50, bgFile: null, bgDim: 50, bgBlur: 0, uiScale: 100, density: 'normal',
 };
 
 const hexToRgb = (hex) => {
@@ -88,10 +88,20 @@ function paletteVars(themeId, accent, hasAccent) {
   }
 }
 
+// Which full-app interface is active: the classic Library, Eternal-style Play or
+// the Legacy Launcher-inspired Launcher. Anything unknown falls back to Library.
+export function interfaceOf(settings) {
+  const v = settings?.homeLayout;
+  return v === 'play' || v === 'legacy' ? v : 'library';
+}
+
 // bgUrl: an object URL of the chosen picture (or null).
 export function applyAppearance(settings, bgUrl) {
   const root = document.documentElement;
   for (const v of MANAGED) root.style.removeProperty(v);
+
+  const iface = interfaceOf(settings);
+  root.dataset.interface = iface;
 
   const theme = THEMES.find((t) => t.id === settings?.theme) || THEMES[0];
   const tones = accentTones(settings);
@@ -104,29 +114,39 @@ export function applyAppearance(settings, bgUrl) {
       '--accent-rgb': accent.join(', '), '--accent-light-rgb': hexToRgb(tones.accentLight).join(', '), '--deep-rgb': hexToRgb(tones.accentDeep).join(', '),
     });
   }
-  Object.assign(vars, paletteVars(theme.id, accent, !!tones));
 
-  // Glass: 50 = as designed; 0 = clear, 100 = twice as dense / blurred (flat themes have neither).
-  const opacity = clamp(settings?.glassOpacity, 0, 100, 50);
-  const blur = clamp(settings?.glassBlur, 0, 100, 50);
-  if (!theme.flat) {
-    vars['--glass-k'] = String(Math.max(0.12, opacity / 50));
-    vars['--blur-k'] = String(blur / 50);
-  }
+  const wantUiMode = settings?.uiMode === 'new' ? 'new' : 'old';
+  // Graphite (Library + new mode) has its own matte palette in unslop.css: a light
+  // theme chosen earlier must not leave dark text on Graphite's dark surfaces.
+  const graphite = iface === 'library' && wantUiMode === 'new';
+  const usePalette = iface === 'library' && !graphite;
 
-  if (bgUrl) {
-    vars['--bg-photo-url'] = `url("${bgUrl}")`;
-    vars['--bg-dim'] = String(clamp(settings?.bgDim, 0, 100, 50) / 100);
-    vars['--bg-blur'] = `${clamp(settings?.bgBlur, 0, 30, 0)}px`;
+  if (usePalette) {
+    Object.assign(vars, paletteVars(theme.id, accent, !!tones));
+
+    // Glass: 50 = as designed; 0 = clear, 100 = twice as dense / blurred (flat themes have neither).
+    const opacity = clamp(settings?.glassOpacity, 0, 100, 50);
+    const blur = clamp(settings?.glassBlur, 0, 100, 50);
+    if (!theme.flat) {
+      vars['--glass-k'] = String(Math.max(0.12, opacity / 50));
+      vars['--blur-k'] = String(blur / 50);
+    }
+
+    if (bgUrl) {
+      vars['--bg-photo-url'] = `url("${bgUrl}")`;
+      vars['--bg-dim'] = String(clamp(settings?.bgDim, 0, 100, 50) / 100);
+      vars['--bg-blur'] = `${clamp(settings?.bgBlur, 0, 30, 0)}px`;
+    }
   }
 
   for (const [k, v] of Object.entries(vars)) root.style.setProperty(k, v);
-  root.style.colorScheme = theme.id === 'light' ? 'light' : 'dark';
-  root.dataset.theme = theme.id;
-  root.dataset.flat = theme.flat ? 'true' : 'false';
-  root.dataset.bg = bgUrl ? 'image' : 'none';
+  root.style.colorScheme = usePalette && theme.id === 'light' ? 'light' : 'dark';
+  root.dataset.theme = usePalette ? theme.id : 'winmoding';
+  root.dataset.flat = usePalette && theme.flat ? 'true' : 'false';
+  root.dataset.bg = usePalette && bgUrl ? 'image' : 'none';
   root.dataset.density = ['compact', 'roomy'].includes(settings?.density) ? settings.density : 'normal';
-  const uiMode = settings?.uiMode === 'new' ? 'new' : 'old';
+  // Play and Legacy bring their own complete look; the Graphite stylesheet is for Library only.
+  const uiMode = iface === 'library' ? wantUiMode : 'old';
   root.dataset.uiMode = uiMode;
   if (typeof window !== 'undefined' && typeof window.__wmSetUiMode === 'function') window.__wmSetUiMode(uiMode);
 }

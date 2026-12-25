@@ -471,7 +471,7 @@ const API_MAP = {
       const v = await invoke('plugin:app|version');
       if (v) return String(v);
     } catch { /* fall through */ }
-    return '0.3.5';
+    return '0.3.7';
   };
   api.app.createShortcut = () => Promise.resolve({ ok: true });
   api.app.onLaunchRequest = () => () => {};
@@ -546,7 +546,7 @@ const API_MAP = {
       accentColor: 'green',
       interfaceStyle: 'liquid',
       animations: true,
-      homeLayoutChosen: true,
+      homeLayoutChosen: false,
       homeLayout: 'library',
       glassOpacity: 50,
       glassBlur: 50,
@@ -617,11 +617,18 @@ const API_MAP = {
     const tick = async () => {
       if (!watchedGames.has(key)) return;
       let running = false;
-      try { running = await invoke('instance_is_running', { id: key }); } catch {}
+      try { running = await invoke('instance_is_running', { id: key }); } catch {
+        // An IPC hiccup is not the end of the game: keep polling so a live
+        // session is never closed while the process is still running.
+        if (watchedGames.has(key)) setTimeout(tick, 2500);
+        return;
+      }
       if (!watchedGames.has(key)) return;
       if (running) { setTimeout(tick, 2500); return; }
       watchedGames.delete(key);
-      if (!reportedExits.has(key)) { emit('instances.onExit', { instanceId: key, code: 0 }); if (window.__wmFinishSession) window.__wmFinishSession(key); }
+      reportedExits.add(key);
+      emit('instances.onExit', { instanceId: key, code: 0 });
+      if (window.__wmFinishSession) window.__wmFinishSession(key);
     };
     setTimeout(tick, 2500);
   };
@@ -782,7 +789,22 @@ const API_MAP = {
   api.curseforge.getModDetails = async (id) => ({ ok: true, project: await invoke('get_catalog_project', { id: String(id) }).catch(() => null) });
 
   api.java.list = async () => (await invoke('detect_java')).map((j) => ({ path: j.path, major: j.major, version: j.versionLine }));
-  api.java.check = async (p) => ({ ok: true, path: p, major: 21 });
+  api.java.check = async (p) => {
+    try {
+      const list = (await invoke('detect_java')) || [];
+      const wanted = String(p || '').trim().toLowerCase();
+      const hit = (wanted && list.find((j) => String(j.path || '').toLowerCase() === wanted))
+        || (wanted && list.find((j) => String(j.path || '').toLowerCase().includes(wanted)))
+        || list[0];
+      if (!hit) return { ok: false, path: p, error: 'Java не найдена' };
+      const raw = String(hit.versionLine || '');
+      const quoted = raw.match(/"([^"]+)"/) || raw.match(/version\s+(\S+)/i);
+      const version = quoted ? quoted[1] : (raw || (hit.major ? String(hit.major) : ''));
+      return { ok: true, path: hit.path || p, major: hit.major, version, versionLine: raw };
+    } catch (e) {
+      return { ok: false, path: p, error: String(e) };
+    }
+  };
   api.mc.versionManifest = async () => {
     const versions = (await invoke('list_game_versions')) || [];
     return { latest: { release: versions[0]?.id || '1.21.11', snapshot: versions[0]?.id || '1.21.11' }, versions };
@@ -965,7 +987,7 @@ const API_MAP = {
   api.folders.iconPresets = galleryPresets;
   const pickDraftIcon = async () => {
     try {
-      const picked = await invoke('pick_path', { directory: false, multiple: false, filters: ['png', 'jpg', 'jpeg', 'webp'] });
+      const picked = await invoke('pick_path', { directory: false, multiple: false, filters: ['png', 'jpg', 'jpeg', 'webp', 'gif'] });
       if (!picked) return { ok: false, canceled: true };
       const path = Array.isArray(picked) ? picked[0] : picked;
       const dataUrl = await invoke('read_image_data_url', { path: String(path) });
@@ -1030,16 +1052,17 @@ const API_MAP = {
   };
   api.instances.updateMemory = async (id, values) => {
     try {
+      // An empty object clears the per-build override in Rust (both values null/empty).
       const memory = {};
-      if (values?.minMemoryMb) memory.minimum = Number(values.minMemoryMb);
-      if (values?.maxMemoryMb) memory.maximum = Number(values.maxMemoryMb);
+      if (values?.minMemoryMb !== null && values?.minMemoryMb !== undefined && values?.minMemoryMb !== '') memory.minimum = Number(values.minMemoryMb);
+      if (values?.maxMemoryMb !== null && values?.maxMemoryMb !== undefined && values?.maxMemoryMb !== '') memory.maximum = Number(values.maxMemoryMb);
       await invoke('update_instance', { id: String(id), patch: { memory } });
       return { ok: true, instance: await mappedInstance(String(id))() };
     } catch (e) { return { ok: false, error: e?.message || String(e) }; }
   };
   api.instances.updateJava = async (id, values) => {
     try {
-      const args = String(values?.javaArgs || '').split(/s+/).map((s) => s.trim()).filter(Boolean);
+      const args = splitArgsText(values?.javaArgs);
       await invoke('update_instance', { id: String(id), patch: { javaPath: String(values?.javaPath || ''), extraLaunchArgs: args } });
       return { ok: true, instance: await mappedInstance(String(id), { javaPath: String(values?.javaPath || ''), javaArgs: args.join(' ') })() };
     } catch (e) { return { ok: false, error: e?.message || String(e) }; }
@@ -1158,7 +1181,7 @@ const API_MAP = {
   };
   api.folders.setIcon = async (id) => {
     try {
-      const picked = await invoke('pick_path', { directory: false, multiple: false, filters: ['png', 'jpg', 'jpeg', 'webp'] });
+      const picked = await invoke('pick_path', { directory: false, multiple: false, filters: ['png', 'jpg', 'jpeg', 'webp', 'gif'] });
       if (!picked) return { ok: false, canceled: true };
       const path = Array.isArray(picked) ? picked[0] : picked;
       const icon = await invoke('read_image_data_url', { path: String(path) });
@@ -1166,6 +1189,19 @@ const API_MAP = {
       const hit = list.find((f) => f.id === id);
       if (!hit) return { ok: false, error: 'Папка не найдена' };
       hit.icon = icon; delete hit.iconLayers; writeFolders(list);
+      return { ok: true, folder: folderShape(hit) };
+    } catch (e) { return { ok: false, error: e?.message || String(e) }; }
+  };
+  api.folders.setIconData = async (id, dataUrl) => {
+    try {
+      const list = readFolders();
+      const hit = list.find((f) => f.id === id);
+      if (!hit) return { ok: false, error: 'Папка не найдена' };
+      const raw = String(dataUrl || '');
+      if (!raw.startsWith('data:image')) return { ok: false, error: 'Некорректная иконка' };
+      hit.icon = raw;
+      delete hit.iconLayers;
+      writeFolders(list);
       return { ok: true, folder: folderShape(hit) };
     } catch (e) { return { ok: false, error: e?.message || String(e) }; }
   };
@@ -1197,7 +1233,7 @@ const API_MAP = {
       const picked = await invoke('pick_path', { directory: false, multiple: false, filters: ['mrpack', 'zip'] });
       if (!picked) return { ok: false, canceled: true };
       const filePath = Array.isArray(picked) ? picked[0] : picked;
-      return { ok: true, filePath: String(filePath), title: String(filePath).split(/[\/]/).pop().replace(/\.(mrpack|zip)$/i, '') };
+      return { ok: true, filePath: String(filePath), title: String(filePath).split(/[\\/]/).pop().replace(/\.(mrpack|zip)$/i, '') };
     } catch (e) { return { ok: false, error: e?.message || String(e) }; }
   };
   api.instances.importPackFile = async (filePath) => {
@@ -1206,13 +1242,36 @@ const API_MAP = {
       return { ok: true, instance: await mappedInstance(rec.id)() };
     } catch (e) { return { ok: false, error: e?.message || String(e) }; }
   };
+  // Always hand Rust a real PNG data URL: JPEG/WebP/GIF bytes saved into icon.png
+  // would later be served as image/png and fail to render.
+  const asPngDataUrl = async (dataUrl) => {
+    const src = String(dataUrl || '');
+    if (!src.startsWith('data:image/') || src.startsWith('data:image/png')) return src;
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const image = new Image();
+        image.onload = () => resolve(image);
+        image.onerror = () => reject(new Error('image decode failed'));
+        image.src = src;
+      });
+      const size = 256;
+      const canvas = document.createElement('canvas');
+      canvas.width = size; canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      const side = Math.min(img.naturalWidth || size, img.naturalHeight || size);
+      const sx = ((img.naturalWidth || side) - side) / 2;
+      const sy = ((img.naturalHeight || side) - side) / 2;
+      ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+      return canvas.toDataURL('image/png');
+    } catch { return src; }
+  };
   api.instances.setIcon = async (id) => {
     try {
-      const picked = await invoke('pick_path', { directory: false, multiple: false, filters: ['png', 'jpg', 'jpeg', 'webp'] });
+      const picked = await invoke('pick_path', { directory: false, multiple: false, filters: ['png', 'jpg', 'jpeg', 'webp', 'gif'] });
       if (!picked) return { ok: false, canceled: true };
       const path = Array.isArray(picked) ? picked[0] : picked;
       const dataUrl = await invoke('read_image_data_url', { path: String(path) });
-      await invoke('save_instance_icon_png', { id: String(id), dataUrl });
+      await invoke('save_instance_icon_png', { id: String(id), dataUrl: await asPngDataUrl(dataUrl) });
       return { ok: true, instance: await mappedInstance(String(id))() };
     } catch (e) { return { ok: false, error: e?.message || String(e) }; }
   };
@@ -1221,6 +1280,14 @@ const API_MAP = {
       const gallery = await invoke('list_icon_gallery').catch(() => []);
       const hit = (gallery || []).find((g) => g.path === backgroundId);
       if (hit?.dataUrl) await invoke('save_instance_icon_png', { id: String(id), dataUrl: hit.dataUrl });
+      return { ok: true, instance: await mappedInstance(String(id))() };
+    } catch (e) { return { ok: false, error: e?.message || String(e) }; }
+  };
+  api.instances.setIconData = async (id, dataUrl) => {
+    try {
+      const raw = String(dataUrl || '');
+      if (!raw.startsWith('data:image')) return { ok: false, error: 'Некорректная иконка' };
+      await invoke('save_instance_icon_png', { id: String(id), dataUrl: raw });
       return { ok: true, instance: await mappedInstance(String(id))() };
     } catch (e) { return { ok: false, error: e?.message || String(e) }; }
   };
@@ -1263,37 +1330,141 @@ const API_MAP = {
     try { const text = await invoke('wm_cloud_get', { url }); const data = JSON.parse(text); return Array.isArray(data?.sessions) ? data.sessions : []; } catch { /* fallback to web fetch */ }
     try { const res = await fetch(url, { cache: 'no-store' }); if (!res.ok) return []; const data = await res.json().catch(() => null); return Array.isArray(data?.sessions) ? data.sessions : []; } catch { return []; }
   }
+  const OPEN_SESSIONS_KEY = 'winmoding.stats.open.v1';
+  const readOpenSessions = () => { try { const v = JSON.parse(localStorage.getItem(OPEN_SESSIONS_KEY) || '{}'); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; } catch { return {}; } };
+  const writeOpenSessions = (map) => { try { if (map && Object.keys(map).length) localStorage.setItem(OPEN_SESSIONS_KEY, JSON.stringify(map)); else localStorage.removeItem(OPEN_SESSIONS_KEY); } catch {} };
+  const saveOpenSession = (cur) => { if (!cur) return; const map = readOpenSessions(); map[String(cur.instanceId)] = { start: cur.start, lastSeen: cur.lastSeen || cur.start, accountKey: cur.accountKey, accountName: cur.accountName, accountKind: cur.accountKind }; writeOpenSessions(map); };
+  const dropOpenSession = (instanceId) => { const map = readOpenSessions(); if (map[String(instanceId)]) { delete map[String(instanceId)]; writeOpenSessions(map); } };
   const activeSessions = new Map();
-  function startSession(instanceId, account) {
-    const key = String(instanceId);
-    const g = getGoogleAcc();
-    activeSessions.set(key, {
-      instanceId: key,
-      start: Date.now(),
-      accountKey: g ? ('google:' + g.hash) : accountKeyOf(account),
-      accountName: g ? g.email : (account?.username || account?.name || ''),
-      accountKind: g ? 'google' : (account?.kind || 'offline'),
+  // Restore sessions that were open when the launcher closed, so the real start time survives a restart.
+  for (const [openId, openRec] of Object.entries(readOpenSessions())) {
+    if (!openRec) continue;
+    const openStart = Number(openRec.start) || Date.now();
+    activeSessions.set(String(openId), {
+      instanceId: String(openId),
+      start: openStart,
+      lastSeen: Number(openRec.lastSeen) || openStart,
+      accountKey: String(openRec.accountKey || 'local'),
+      accountName: String(openRec.accountName || ''),
+      accountKind: String(openRec.accountKind || 'offline'),
+      adopted: true,
+      restored: true,
     });
   }
-  function finishSession(instanceId) {
+  function startSession(instanceId, account, startAt = null, meta = null) {
+    const key = String(instanceId);
+    const existing = activeSessions.get(key);
+    if (existing) {
+      if (!meta) existing.adopted = false;
+      return existing;
+    }
+    const g = getGoogleAcc();
+    const now = Date.now();
+    const rawStart = Number(startAt) || now;
+    const start = Math.max(0, Math.min(rawStart, now));
+    const cur = {
+      instanceId: key,
+      start,
+      lastSeen: now,
+      accountKey: g ? ('google:' + g.hash) : (meta?.accountKey || accountKeyOf(account)),
+      accountName: g ? g.email : (meta?.accountName || account?.username || account?.name || ''),
+      accountKind: g ? 'google' : (meta?.accountKind || account?.kind || 'offline'),
+      adopted: !!meta,
+    };
+    activeSessions.set(key, cur);
+    saveOpenSession(cur);
+    return cur;
+  }
+  function touchSession(cur, now = Date.now()) {
+    if (!cur || now - (Number(cur.lastSeen) || 0) < 5000) return;
+    cur.lastSeen = now;
+    saveOpenSession(cur);
+  }
+  function sessionLedgerTotalMs(instanceId) {
+    const key = String(instanceId);
+    let total = 0;
+    const all = readStats();
+    for (const bucket of Object.values(all)) {
+      for (const s of bucket.sessions || []) {
+        if (String(s.instanceId) === key) total += Math.max(0, Number(s.durationMs) || 0);
+      }
+    }
+    return total;
+  }
+  function latestSessionEnd(instanceId) {
+    const key = String(instanceId);
+    let latest = 0;
+    const all = readStats();
+    for (const bucket of Object.values(all)) {
+      for (const s of bucket.sessions || []) {
+        if (String(s.instanceId) === key) latest = Math.max(latest, Number(s.end) || Number(s.start) || 0);
+      }
+    }
+    return latest;
+  }
+  function pushBucketIfGoogle(accountKey, bucket) {
+    if (String(accountKey).startsWith('google:')) {
+      pushGoogleStats(String(accountKey).replace(/^google:/, ''), bucket).catch(() => {});
+    }
+  }
+  async function syncInstancePlaytimeMeta(instanceId, totalMs) {
+    try {
+      await invoke('wm_set_instance_meta', { id: String(instanceId), key: 'setPlaytime', value: Math.max(0, Math.round((Number(totalMs) || 0) / 1000)) });
+    } catch {}
+  }
+  // One-time repair for builds where Rust meta and session history were separate counters:
+  // fold extra old meta time into the earliest session (or add a legacy session) so the
+  // session ledger is the single source of truth for profile, "Всего в игре" and history.
+  function reconcileInstanceLedger(instanceId, metaTotalMs, metaLastPlayedMs) {
+    const key = String(instanceId);
+    const metaMs = Math.max(0, Number(metaTotalMs) || 0);
+    let total = sessionLedgerTotalMs(key);
+    const diff = metaMs - total;
+    if (Math.abs(diff) <= 5000) return total;
+    const all = readStats();
+    if (diff > 5000 && total <= 0) {
+      // Older installs only had the Rust counter and no session history yet:
+      // keep that time as one legacy record. Existing history is never rewritten.
+      const end = Math.max(0, Number(metaLastPlayedMs) || 0) || Date.now();
+      const start = Math.max(0, end - metaMs);
+      const g = getGoogleAcc();
+      const bucketKey = g ? ('google:' + g.hash) : 'local';
+      const bucket = all[bucketKey] || { name: g ? g.email : 'Локальный', kind: g ? 'google' : 'offline', sessions: [] };
+      const record = { id: 'legacy:' + key + ':' + end, instanceId: key, start, end, durationMs: metaMs, account: bucket.name || '' };
+      bucket.sessions = mergeSessions(bucket.sessions || [], [record]);
+      all[bucketKey] = bucket;
+      writeStats(all);
+      pushBucketIfGoogle(bucketKey, bucket);
+      total = sessionLedgerTotalMs(key);
+    }
+    // The session ledger wins: Rust's counter can briefly get ahead of it when a
+    // process exits while both the watcher and the bridge close the session. Never
+    // stretch or move existing sessions to hide that difference.
+    syncInstancePlaytimeMeta(key, total);
+    return total;
+  }
+  function finishSession(instanceId, endAt = null) {
     const key = String(instanceId);
     const cur = activeSessions.get(key);
     if (!cur) return;
     activeSessions.delete(key);
-    const end = Date.now();
+    dropOpenSession(key);
+    const now = Date.now();
+    const end = Math.max(cur.start, Math.min(Number(endAt) || now, now));
     const durationMs = Math.max(0, end - cur.start);
-    if (durationMs < 1000) return;
-    const all = readStats();
-    const bucket = all[cur.accountKey] || { name: cur.accountName, kind: cur.accountKind, sessions: [] };
-    bucket.name = cur.accountName || bucket.name;
-    bucket.kind = cur.accountKind || bucket.kind;
-    const record = { id: String(cur.instanceId) + ':' + String(cur.start), instanceId: cur.instanceId, start: cur.start, end, durationMs, account: cur.accountName };
-    bucket.sessions = mergeSessions(bucket.sessions || [], [record]);
-    all[cur.accountKey] = bucket;
-    writeStats(all);
-    if (String(cur.accountKey).startsWith('google:')) {
-      pushGoogleStats(String(cur.accountKey).replace(/^google:/, ''), bucket).catch(() => {});
+    if (durationMs >= 1000) {
+      const all = readStats();
+      const bucket = all[cur.accountKey] || { name: cur.accountName, kind: cur.accountKind, sessions: [] };
+      bucket.name = cur.accountName || bucket.name;
+      bucket.kind = cur.accountKind || bucket.kind;
+      const record = { id: String(cur.instanceId) + ':' + String(cur.start), instanceId: cur.instanceId, start: cur.start, end, durationMs, account: cur.accountName };
+      bucket.sessions = mergeSessions(bucket.sessions || [], [record]);
+      all[cur.accountKey] = bucket;
+      writeStats(all);
+      pushBucketIfGoogle(cur.accountKey, bucket);
     }
+    // Mirror the session ledger total into Rust meta so every consumer agrees.
+    syncInstancePlaytimeMeta(key, sessionLedgerTotalMs(key));
   }
   window.__wmFinishSession = finishSession;
   api.stats.get = async () => {
@@ -1302,26 +1473,79 @@ const API_MAP = {
     for (const [key, bucket] of Object.entries(all)) {
       for (const s of bucket.sessions || []) sessions.push({ ...s, accountKey: key, accountName: bucket.name || '', accountKind: bucket.kind || '' });
     }
+    const now = Date.now();
+    const active = [];
+    for (const [key, cur] of activeSessions) {
+      if (!cur) continue;
+      const live = {
+        id: String(cur.instanceId) + ':' + String(cur.start),
+        instanceId: cur.instanceId,
+        start: cur.start,
+        end: now,
+        durationMs: Math.max(0, now - cur.start),
+        account: cur.accountName || '',
+        accountKey: cur.accountKey,
+        accountName: cur.accountName || '',
+        accountKind: cur.accountKind || '',
+        active: true,
+      };
+      active.push(live);
+      sessions.push(live);
+    }
     sessions.sort((a, b) => b.start - a.start);
-    return { ok: true, sessions, deleted: [], instances: [], accounts: Object.entries(all).map(([key, b]) => ({ key, name: b.name, kind: b.kind, sessions: (b.sessions || []).length })) };
+    return { ok: true, sessions, active, deleted: [], instances: [], accounts: Object.entries(all).map(([key, b]) => ({ key, name: b.name, kind: b.kind, sessions: (b.sessions || []).length })) };
   };
   api.stats.clearInstance = async (instanceId) => {
+    const key = String(instanceId);
     const all = readStats();
-    for (const bucket of Object.values(all)) bucket.sessions = (bucket.sessions || []).filter((s) => s.instanceId !== String(instanceId));
+    for (const bucket of Object.values(all)) bucket.sessions = (bucket.sessions || []).filter((s) => s.instanceId !== key);
     writeStats(all);
+    const active = activeSessions.get(key);
+    if (active) {
+      active.start = Date.now();
+      active.lastSeen = active.start;
+      saveOpenSession(active);
+    } else {
+      dropOpenSession(key);
+    }
     try {
-      await invoke('wm_set_instance_meta', { id: String(instanceId), key: 'resetPlaytime', value: null });
+      await invoke('wm_set_instance_meta', { id: key, key: 'resetPlaytime', value: null });
     } catch {}
+    const g = getGoogleAcc();
+    if (g) {
+      const gkey = 'google:' + g.hash;
+      const bucket = all[gkey] || { name: g.email, kind: 'google', sessions: [] };
+      bucket.name = g.email; bucket.kind = 'google';
+      all[gkey] = bucket;
+      writeStats(all);
+      await pushGoogleStats(g.hash, bucket).catch(() => {});
+    }
     let instance = null;
     try { instance = await mappedInstance(String(instanceId))(); } catch {}
     return { ok: true, instance };
   };
+  api.stats.resetAll = async () => {
+    // Wipe every local bucket, the synced Google bucket and each build's playtime counters.
+    // Callers must make sure no game is running, otherwise Rust would keep crediting its clock.
+    const g = getGoogleAcc();
+    const fresh = g ? { ['google:' + g.hash]: { name: g.email, kind: 'google', sessions: [] } } : {};
+    writeStats(fresh);
+    activeSessions.clear();
+    writeOpenSessions({});
+    if (g) await pushGoogleStats(g.hash, fresh['google:' + g.hash]).catch(() => {});
+    const rows = (await invoke('list_instances').catch(() => [])) || [];
+    for (const r of rows) {
+      try { await invoke('wm_set_instance_meta', { id: String(r.id), key: 'resetPlaytime', value: null }); } catch {}
+    }
+    return { ok: true, instances: rows.length, google: !!g };
+  };
   api.stats.getGoogle = async () => getGoogleAcc();
-  api.stats.googleLogin = async (email) => {
+  api.stats.googleLogin = async (email, secret) => {
     const clean = String(email || '').trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) return { ok: false, error: 'Введите корректный Google-адрес (например, name@gmail.com)' };
-    const hash = await sha256Hex('winmoding:' + clean);
-    const acc = { email: clean, hash };
+    const secretText = String(secret || '').trim();
+    const hash = await sha256Hex('winmoding:' + clean + (secretText ? ':secret:' + secretText : ''));
+    const acc = { email: clean, hash, protected: !!secretText };
     setGoogleAcc(acc);
     const all = readStats();
     const gkey = 'google:' + hash;
@@ -1466,8 +1690,21 @@ const API_MAP = {
   };
   api.modrinth.installMod = async (instanceId, file, type, versionId) => {
     try {
-      if (versionId) await invoke('add_project_from_version', { instanceId: String(instanceId), versionId: String(versionId) });
-      else await invoke('install_content', { request: { instanceId: String(instanceId), projectId: String(file?.project_id || ''), versionId: null, source: 'modrinth', projectType: type || 'mod' } });
+      const projectType = type || 'mod';
+      const projectId = String(file?.project_id || file?.projectId || '');
+      if (versionId && projectType === 'mod' && !projectId) {
+        await invoke('add_project_from_version', { instanceId: String(instanceId), versionId: String(versionId) });
+      } else {
+        await invoke('install_content', {
+          request: {
+            instanceId: String(instanceId),
+            projectId,
+            versionId: versionId ? String(versionId) : null,
+            source: 'modrinth',
+            projectType,
+          },
+        });
+      }
       return { ok: true, deps: null };
     } catch (e) { return { ok: false, error: e?.message || String(e) }; }
   };
@@ -1552,6 +1789,18 @@ const API_MAP = {
       return { ok: true, token: String(data.access_token), tokenType: data.token_type || 'Bearer', expiresIn: Number(data.expires_in || 0) };
     } catch (e) { return { ok: false, error: e?.message || String(e) }; }
   };
+  api.modrinth.fetchJson = async (pathname) => {
+    const raw = String(pathname || '');
+    const url = /^https?:\/\//i.test(raw)
+      ? raw
+      : MODRINTH_API + (raw.startsWith('/') ? raw : '/' + raw);
+    try {
+      const data = await invoke('catalog_get_json', { url });
+      return { ok: true, data };
+    } catch (e) {
+      return { ok: false, error: e?.message || String(e) };
+    }
+  };
   api.modrinth.account = async (token) => {
     const raw = String(token || '').trim();
     const r = await mrFetch('/user', raw);
@@ -1596,19 +1845,32 @@ const API_MAP = {
   api.modrinth.userByName = async (name) => {
     const clean = String(name || '').trim().replace(/^@/, '');
     if (!clean) return { ok: false, error: 'Введите ник Modrinth' };
+    // Public Modrinth endpoints go through the Rust HTTP pool (relays + cache) first.
+    const rel = await api.modrinth.fetchJson('/user/' + encodeURIComponent(clean)).catch(() => ({ ok: false }));
+    if (rel?.ok && rel.data && typeof rel.data === 'object') return { ok: true, user: rel.data };
     const r = await mrFetch('/user/' + encodeURIComponent(clean));
     return r.ok ? { ok: true, user: r.data } : { ok: false, status: r.status, error: r.status === 404 ? 'Пользователь Modrinth не найден' : r.error };
   };
   api.modrinth.userProjects = async (id) => {
-    const r = await mrFetch('/user/' + encodeURIComponent(String(id)) + '/projects');
+    const clean = String(id || '').trim();
+    if (!clean) return { ok: false, projects: [], error: 'Не указан пользователь Modrinth' };
+    const rel = await api.modrinth.fetchJson('/user/' + encodeURIComponent(clean) + '/projects').catch(() => ({ ok: false }));
+    if (rel?.ok && Array.isArray(rel.data)) return { ok: true, projects: rel.data };
+    const r = await mrFetch('/user/' + encodeURIComponent(clean) + '/projects');
     return r.ok ? { ok: true, projects: Array.isArray(r.data) ? r.data : [] } : { ok: false, projects: [], error: r.error };
   };
   api.modrinth.popularAuthors = async () => {
-    const r = await mrFetch('/search?limit=24&index=downloads');
-    if (!r.ok) return { ok: false, authors: [], error: r.error };
+    let data = null;
+    const rel = await api.modrinth.fetchJson('/search?limit=24&index=downloads').catch(() => ({ ok: false }));
+    if (rel?.ok && rel.data) data = rel.data;
+    else {
+      const r = await mrFetch('/search?limit=24&index=downloads');
+      if (!r.ok) return { ok: false, authors: [], error: r.error };
+      data = r.data;
+    }
     const seen = new Set();
     const authors = [];
-    for (const hit of r.data?.hits || []) {
+    for (const hit of data?.hits || []) {
       const author = hit.author ? String(hit.author) : '';
       if (author && !seen.has(author.toLowerCase())) { seen.add(author.toLowerCase()); authors.push(author); }
     }
@@ -1652,7 +1914,7 @@ const API_MAP = {
   api.content.list = async (id) => {
     const items = (await invoke('list_installed_content', { instanceId: String(id) })) || [];
     const mapped = items.map((x) => {
-      const displayName = String(x.fileName || '').replace(/.(jar|zip|litemod)(.disabled)?$/i, '').replace(/[-_+]+/g, ' ');
+      const displayName = String(x.fileName || '').replace(/\.(jar|zip|litemod)(\.disabled)?$/i, '').replace(/[-_+]+/g, ' ');
       const src = String(x.source || '').toLowerCase();
       const isCurse = src.includes('curse') || String(x.projectId || '').startsWith('cf-');
       const isModrinth = src.includes('modrinth') || src === 'mr';
@@ -1801,9 +2063,580 @@ const API_MAP = {
       return { ok: true, dataUrl };
     } catch { return { ok: false }; }
   };
-  api.appearance.clearBackground = async () => ({ ok: true });
-  api.appearance.clearSceneBackground = async () => ({ ok: true });
-  api.appearance.pickSceneBackground = api.appearance.pickBackground;
+  api.appearance.clearBackground = async () => {
+    try {
+      const path = await bgFilePath();
+      if (path) await invoke('wm_remove', { path }).catch(() => {});
+    } catch {}
+    return { ok: true };
+  };
+
+  // The scene picture behind the character on the "Игровой" home screen is a
+  // separate file, so choosing it never replaces the launcher background.
+  const SCENE_BASE = 'ui-scene';
+  const sceneFilePath = async () => {
+    const root = String(await invoke('app_directory').catch(() => '') || '');
+    if (!root) return '';
+    const ext = localStorage.getItem('winmoding.sceneExt') || 'png';
+    return root.replace(/[\/]+$/, '') + '\\' + SCENE_BASE + '.' + ext;
+  };
+  api.appearance.pickSceneBackground = async () => {
+    try {
+      const picked = await invoke('pick_path', { directory: false, multiple: false, filters: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'] });
+      if (!picked) return { ok: false, canceled: true };
+      const path = Array.isArray(picked) ? picked[0] : picked;
+      const extMatch = /\.(png|jpe?g|webp|gif|bmp)$/i.exec(String(path));
+      const ext = extMatch ? extMatch[1].toLowerCase().replace('jpeg', 'jpg') : 'png';
+      const dataUrl = await invoke('read_image_data_url', { path: String(path) });
+      const comma = dataUrl.indexOf(',');
+      if (comma < 0) return { ok: false, error: 'Не удалось прочитать картинку' };
+      localStorage.setItem('winmoding.sceneExt', ext);
+      const dest = await sceneFilePath();
+      if (!dest) return { ok: false, error: 'Не найдена папка лаунчера' };
+      await invoke('wm_write_binary_file', { path: dest, dataBase64: dataUrl.slice(comma + 1) });
+      return { ok: true, file: 'custom-scene-' + Date.now() };
+    } catch (e) { return { ok: false, error: e?.message || String(e) }; }
+  };
+  api.appearance.getSceneBackground = async () => {
+    try {
+      const path = await sceneFilePath();
+      if (!path) return { ok: false };
+      const dataUrl = await invoke('read_image_data_url', { path });
+      if (!dataUrl) return { ok: false };
+      return { ok: true, dataUrl };
+    } catch { return { ok: false }; }
+  };
+  api.appearance.clearSceneBackground = async () => {
+    try {
+      const path = await sceneFilePath();
+      if (path) await invoke('wm_remove', { path }).catch(() => {});
+    } catch {}
+    return { ok: true };
+  };
+
+  // JVM flags: whitespace separated, with "..." or '...' for values containing spaces.
+  function splitArgsText(raw) {
+    const text = String(raw || '').trim();
+    if (!text) return [];
+    const out = [];
+    let cur = '';
+    let quote = null;
+    let has = false;
+    const BS = String.fromCharCode(92);
+    for (let i = 0; i < text.length; i += 1) {
+      const ch = text[i];
+      if (quote) {
+        if (ch === quote) quote = null;
+        else if (ch === BS && i + 1 < text.length) { i += 1; cur += text[i]; }
+        else cur += ch;
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+        has = true;
+      } else if (ch === ' ' || ch === String.fromCharCode(9) || ch === String.fromCharCode(10) || ch === String.fromCharCode(13)) {
+        if (cur.length || has) { out.push(cur); cur = ''; has = false; }
+      } else {
+        cur += ch;
+      }
+    }
+    if (cur.length || has) out.push(cur);
+    return out;
+  }
+
+  // ---------- Instance files (FilesTab / FileEditorModal): real disk access via Rust ----------
+  const BS = String.fromCharCode(92);
+  const CR = String.fromCharCode(13);
+  const LF = String.fromCharCode(10);
+  const CRLF = CR + LF;
+  const BOM_CHAR = String.fromCharCode(0xFEFF);
+  const cleanRel = (rel) => {
+    let out = String(rel || '').split(BS).join('/');
+    while (out.startsWith('/')) out = out.slice(1);
+    return out;
+  };
+  const stripTrail = (p) => {
+    let out = String(p || '');
+    while (out.endsWith('/') || out.endsWith(BS)) out = out.slice(0, -1);
+    return out;
+  };
+  const instRoot = (id) => invoke('instance_full_path', { id: String(id) });
+  const errText = (e) => String((e && e.message) || e || 'Ошибка');
+  const fileEntry = (e) => ({
+    name: String(e.name || ''),
+    isDir: e.kind === 'directory' || e.isDir === true,
+    size: Number(e.size || 0),
+    mtime: Number(e.modified_at != null ? e.modified_at : (e.mtime || 0)),
+    editable: e.editable !== false,
+  });
+  const fullRel = async (id, rel) => {
+    const base = stripTrail(String(await instRoot(id)));
+    const clean = cleanRel(rel);
+    return clean ? base + '/' + clean : base;
+  };
+  api.instances.openFolder = async (id, subpath = '') => {
+    try {
+      const base = stripTrail(String(await instRoot(id)));
+      const rel = cleanRel(subpath);
+      await invoke('open_external', { url: rel ? base + '/' + rel : base });
+      return { ok: true };
+    } catch (e) { return { ok: false, error: errText(e) }; }
+  };
+  api.files.list = async (instanceId, relPath = '') => {
+    try {
+      const entries = (await invoke('wm_list_dir', { path: await fullRel(instanceId, relPath) })) || [];
+      return { ok: true, entries: entries.map(fileEntry) };
+    } catch (e) { return { ok: false, entries: [], error: errText(e) }; }
+  };
+  api.files.search = async (instanceId, relPath = '', query = '') => {
+    try {
+      const needle = String(query || '').trim().toLowerCase();
+      if (!needle) return { ok: true, results: [], truncated: false };
+      const results = [];
+      let truncated = false;
+      const queue = [{ rel: cleanRel(relPath), depth: 0 }];
+      while (queue.length && !truncated) {
+        const cur = queue.shift();
+        let entries = [];
+        try { entries = (await invoke('wm_list_dir', { path: await fullRel(instanceId, cur.rel) })) || []; } catch { entries = []; }
+        for (const raw of entries) {
+          const e = fileEntry(raw);
+          const rel = cur.rel ? cur.rel + '/' + e.name : e.name;
+          if (e.name.toLowerCase().includes(needle)) {
+            if (results.length >= 500) { truncated = true; break; }
+            results.push({ ...e, relPath: rel });
+          }
+          if (e.isDir && cur.depth < 6) queue.push({ rel, depth: cur.depth + 1 });
+        }
+      }
+      return { ok: true, results, truncated };
+    } catch (e) { return { ok: false, results: [], truncated: false, error: errText(e) }; }
+  };
+  api.files.readText = async (instanceId, relPath) => {
+    try {
+      const path = await fullRel(instanceId, relPath);
+      let content = String((await invoke('wm_read_text_file', { path })) ?? '');
+      const bom = content.charCodeAt(0) === 0xFEFF;
+      if (bom) content = content.slice(1);
+      const eol = content.includes(CRLF) ? CRLF : LF;
+      const size = content.length;
+      content = content.split(CRLF).join(LF).split(CR).join(LF);
+      return { ok: true, content, bom, eol, size };
+    } catch (e) { return { ok: false, error: errText(e) }; }
+  };
+  api.files.writeText = async (instanceId, relPath, options = {}) => {
+    try {
+      const path = await fullRel(instanceId, relPath);
+      const eol = options.eol === CRLF ? CRLF : LF;
+      let text = String(options.content ?? '').split(CRLF).join(LF).split(CR).join(LF);
+      if (eol === CRLF) text = text.split(LF).join(CRLF);
+      if (options.bom) text = BOM_CHAR + text;
+      if (options.backup) {
+        try {
+          const old = await invoke('wm_read_text_file', { path });
+          if (typeof old === 'string') await invoke('wm_write_text_file', { path: path + '.bak', content: old });
+        } catch {}
+      }
+      await invoke('wm_write_text_file', { path, content: text });
+      return { ok: true };
+    } catch (e) { return { ok: false, error: errText(e) }; }
+  };
+  api.files.mkdir = async (instanceId, relPath, name) => {
+    try {
+      const dir = cleanRel(relPath);
+      await invoke('wm_create_dir', { path: await fullRel(instanceId, dir ? dir + '/' + name : name) });
+      return { ok: true };
+    } catch (e) { return { ok: false, error: errText(e) }; }
+  };
+  api.files.createFile = async (instanceId, relPath, name) => {
+    try {
+      const dir = cleanRel(relPath);
+      await invoke('wm_write_text_file', { path: await fullRel(instanceId, dir ? dir + '/' + name : name), content: '' });
+      return { ok: true };
+    } catch (e) { return { ok: false, error: errText(e) }; }
+  };
+  api.files.delete = async (instanceId, relPath) => {
+    try { await invoke('wm_remove', { path: await fullRel(instanceId, relPath) }); return { ok: true }; }
+    catch (e) { return { ok: false, error: errText(e) }; }
+  };
+  api.files.rename = async (instanceId, relPath, newName) => {
+    try {
+      await invoke('wm_rename', { path: await fullRel(instanceId, relPath), newName: String(newName) });
+      return { ok: true };
+    } catch (e) { return { ok: false, error: errText(e) }; }
+  };
+  api.files.open = async (instanceId, relPath) => {
+    try { await invoke('open_external', { url: await fullRel(instanceId, relPath) }); return { ok: true }; }
+    catch (e) { return { ok: false, error: errText(e) }; }
+  };
+  api.files.reveal = async (instanceId, relPath) => {
+    try {
+      const clean = cleanRel(relPath);
+      const slash = clean.lastIndexOf('/');
+      const parentRel = slash >= 0 ? clean.slice(0, slash) : '';
+      await invoke('open_external', { url: await fullRel(instanceId, parentRel) });
+      return { ok: true };
+    } catch (e) { return { ok: false, error: errText(e) }; }
+  };
+
+  // ---------- Saved worlds (WorldsTab): wm_instance_worlds + pins in localStorage ----------
+  const WORLD_PINS_KEY = 'winmoding.worldPins.v1';
+  const readWorldPins = () => { try { return JSON.parse(localStorage.getItem(WORLD_PINS_KEY) || '{}') || {}; } catch { return {}; } };
+  const saveWorldPins = (pins) => { try { localStorage.setItem(WORLD_PINS_KEY, JSON.stringify(pins)); } catch {} };
+  const worldPinKey = (id, name) => String(id) + ':' + String(name);
+  api.instances.listSaves = async (id) => {
+    try {
+      const list = (await invoke('wm_instance_worlds', { id: String(id) })) || [];
+      const pins = readWorldPins();
+      return list.map((w) => ({
+        name: String(w.name || ''),
+        icon: w.icon || null,
+        mtime: Number(w.modified || 0) * 1000,
+        size: Number(w.size || 0),
+        pinned: !!pins[worldPinKey(id, w.name)],
+        canQuickPlay: true,
+      }));
+    } catch { return []; }
+  };
+  api.instances.getSaveSizes = async (id) => {
+    try {
+      const list = (await invoke('wm_instance_worlds', { id: String(id) })) || [];
+      const sizes = {};
+      for (const w of list) sizes[w.name] = Number(w.size || 0);
+      return { ok: true, sizes };
+    } catch { return { ok: false, sizes: {} }; }
+  };
+  api.instances.deleteSave = async (id, name) => {
+    try {
+      const base = stripTrail(String(await instRoot(id)));
+      await invoke('wm_remove', { path: base + '/saves/' + String(name) });
+      return { ok: true };
+    } catch (e) { return { ok: false, error: errText(e) }; }
+  };
+  api.instances.duplicate = async (id) => {
+    try {
+      const rec = await invoke('duplicate_instance', { id: String(id) });
+      return { ok: true, instance: await mappedInstance(rec.id)() };
+    } catch (e) { return { ok: false, error: errText(e) }; }
+  };
+  api.instances.setWorldPinned = async (id, name, pinned) => {
+    const pins = readWorldPins();
+    const k = worldPinKey(id, name);
+    if (pinned) pins[k] = true; else delete pins[k];
+    saveWorldPins(pins);
+    return { ok: true };
+  };
+
+  // Выбор файлов через проводник и копирование в папку сборки (Rust wm_copy_files).
+  api.files.addFiles = async (instanceId, relPath = '') => {
+    try {
+      const picked = await invoke('pick_path', { directory: false, multiple: true, filters: [] });
+      const paths = (Array.isArray(picked) ? picked : (picked ? [picked] : [])).filter(Boolean).map(String);
+      if (!paths.length) return { ok: true, added: [] };
+      const destDir = await fullRel(instanceId, relPath);
+      const added = (await invoke('wm_copy_files', { destDir, paths })) || [];
+      return { ok: true, added };
+    } catch (e) { return { ok: false, added: [], error: errText(e) }; }
+  };
+  api.files.copyInDropped = async () => ({ ok: false, added: [], error: 'Перетаскивание файлов сюда не поддерживается — откройте папку сборки в проводнике' });
+
+  // ---------- Content updates (ContentTab): Rust checks Modrinth projects, install_content applies them ----------
+  api.content.checkUpdate = async (instanceId, item) => {
+    try {
+      const updates = (await invoke('check_content_updates', { id: String(instanceId) })) || [];
+      const pid = String(item?.resolved?.projectId || item?.projectId || '');
+      const hit = updates.find((u) => String(u.projectId || '') === pid);
+      if (!hit || hit.outdated === false) return { ok: true, update: false };
+      return { ok: true, update: { latestId: hit.latestId, versionNumber: hit.latestNumber, projectId: pid } };
+    } catch (e) { return { ok: false, error: errText(e) }; }
+  };
+  api.content.applyUpdate = async (instanceId, item, update) => {
+    try {
+      const platform = item?.resolved?.platform || 'modrinth';
+      if (platform !== 'modrinth') return { ok: false, error: 'Обновление CurseForge-проектов пока недоступно' };
+      await invoke('install_content', {
+        request: {
+          instanceId: String(instanceId),
+          projectId: String(item?.resolved?.projectId || ''),
+          versionId: update?.latestId ? String(update.latestId) : null,
+          source: 'modrinth',
+          projectType: item?.kind || 'mod',
+        },
+      });
+      return { ok: true };
+    } catch (e) { return { ok: false, error: errText(e) }; }
+  };
+  api.content.addFiles = async (instanceId, kind) => {
+    try {
+      const folder = kind === 'shader' ? 'shaderpacks' : (kind === 'resourcepack' ? 'resourcepacks' : 'mods');
+      const picked = await invoke('pick_path', { directory: false, multiple: true, filters: [] });
+      const paths = (Array.isArray(picked) ? picked : (picked ? [picked] : [])).filter(Boolean).map(String);
+      if (!paths.length) return { ok: true, added: [] };
+      const posix = stripTrail(String(await instRoot(instanceId)).split(BS).join('/'));
+      const destDir = posix + '/' + folder;
+      const added = (await invoke('wm_copy_files', { destDir, paths })) || [];
+      return { ok: true, added };
+    } catch (e) { return { ok: false, added: [], error: errText(e) }; }
+  };
+  api.content.addDropped = async () => ({ ok: false, added: [], skipped: [], error: 'Перетаскивание файлов в окно пока не поддерживается — используйте кнопку «Добавить файлы»' });
+
+  // ---------- Import from other launchers (Rust import_scan / import_instance_from_launcher) ----------
+  const IMPORT_LAUNCHERS = [
+    { id: 'prismlauncher', label: 'Prism Launcher / MultiMC' },
+    { id: 'atlauncher', label: 'ATLauncher' },
+    { id: 'gdlauncher', label: 'GDLauncher' },
+    { id: 'curseforgeapp', label: 'CurseForge' },
+  ];
+  const importCustomFolders = () => { try { return JSON.parse(localStorage.getItem('winmoding.importFolders.v1') || '[]') || []; } catch { return []; } };
+  const scanLauncher = async (id, root) => {
+    try {
+      const list = (await invoke('import_scan', { launcher: String(id), path: String(root) })) || [];
+      return list.map((p) => ({ root: p.root, key: p.key, name: p.name, loader: String(p.loader || 'vanilla').toLowerCase(), mcVersion: p.mcVersion || '', icon: p.icon || null }));
+    } catch { return []; }
+  };
+  const detectLaunchers = async () => {
+    const launchers = {};
+    for (const known of IMPORT_LAUNCHERS) {
+      const path = await invoke('import_default_launcher_path', { launcher: known.id }).catch(() => null);
+      if (!path) continue;
+      const instances = await scanLauncher(known.id, path);
+      if (instances.length) launchers[known.id] = { label: known.label, instances };
+    }
+    for (const f of importCustomFolders()) {
+      const instances = await scanLauncher(f.launcher, f.root);
+      if (!instances.length) continue;
+      const known = IMPORT_LAUNCHERS.find((k) => k.id === f.launcher);
+      const label = (known ? known.label : f.launcher) + ' · ' + (String(f.root || '').split(String.fromCharCode(92)).pop() || f.root);
+      const prev = launchers[f.launcher]?.instances || [];
+      launchers[f.launcher] = { label, instances: [...prev, ...instances.filter((i) => !prev.some((p) => p.root === i.root && p.key === i.key))] };
+    }
+    return launchers;
+  };
+  api.importers = api.importers || {};
+  api.importers.onImportProgress = api.importers.onImportProgress || (() => () => {});
+  api.importers.detect = async () => {
+    try {
+      return { ok: true, launchers: await detectLaunchers(), known: IMPORT_LAUNCHERS.map((k) => ({ id: k.id, label: k.label })) };
+    } catch (e) { return { ok: false, error: errText(e) }; }
+  };
+  api.importers.size = async (launcherId, root, key) => {
+    try {
+      const bytes = await invoke('import_profile_size', { launcher: String(launcherId), path: String(root), key: String(key) });
+      return { ok: true, bytes: Number(bytes) || 0 };
+    } catch (e) { return { ok: false, error: errText(e) }; }
+  };
+  api.importers.addFolder = async () => {
+    try {
+      const picked = await invoke('pick_path', { directory: true, multiple: false, filters: [] });
+      if (!picked) return { ok: false, canceled: true };
+      const path = Array.isArray(picked) ? picked[0] : picked;
+      const scan = await invoke('import_detect_folder', { path: String(path) });
+      const extra = importCustomFolders();
+      if (!extra.some((f) => f.launcher === scan.launcher && f.root === scan.root)) {
+        extra.push({ launcher: scan.launcher, root: scan.root });
+        try { localStorage.setItem('winmoding.importFolders.v1', JSON.stringify(extra)); } catch { /* ignore */ }
+      }
+      const known = IMPORT_LAUNCHERS.find((k) => k.id === scan.launcher);
+      const launchers = await detectLaunchers();
+      return { ok: true, launchers, known: IMPORT_LAUNCHERS.map((k) => ({ id: k.id, label: k.label })), added: { label: known ? known.label : scan.launcher, root: scan.root } };
+    } catch (e) { return { ok: false, error: errText(e) }; }
+  };
+  api.importers.import = async (launcherId, root, key, id, mode) => {
+    if (mode === 'link') return { ok: false, error: 'Импорт без копирования пока недоступен — снимите галочку «Не копировать»' };
+    try {
+      const rec = await invoke('import_instance_from_launcher', { launcher: String(launcherId), path: String(root), profile: String(key) });
+      return { ok: true, instance: await mappedInstance(rec.id)() };
+    } catch (e) { return { ok: false, error: errText(e) }; }
+  };
+
+  // ---------- Screenshots editor actions (clipboard, save copy/replace, bulk export) ----------
+  const bytesToBase64 = (bytes) => {
+    let binary = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    return btoa(binary);
+  };
+  api.screenshots.copyBytes = async (bytes) => {
+    try {
+      const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': new Blob([data], { type: 'image/png' }) })]);
+      return { ok: true };
+    } catch { return { ok: false, error: 'Буфер обмена недоступен' }; }
+  };
+  api.screenshots.saveEdited = async (instanceId, filename, bytes, mode) => {
+    try {
+      const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
+      const origName = String(filename || 'screenshot.png');
+      const baseName = origName.toLowerCase().endsWith('.png') ? origName.slice(0, -4) : origName;
+      const dir = stripTrail(String(await instRoot(instanceId))) + '/screenshots';
+      let name = origName;
+      if (mode !== 'replace') {
+        const existing = (await invoke('wm_list_dir', { path: dir }).catch(() => [])) || [];
+        let n = 1;
+        while (n < 1000) {
+          name = n === 1 ? baseName + '-edit.png' : baseName + '-edit-' + n + '.png';
+          if (!existing.some((e) => String(e.name || '').toLowerCase() === name.toLowerCase())) break;
+          n += 1;
+        }
+      }
+      await invoke('wm_write_binary_file', { path: dir + '/' + name, dataBase64: bytesToBase64(data) });
+      return { ok: true, filename: name };
+    } catch (e) { return { ok: false, error: errText(e) }; }
+  };
+  api.screenshots.saveMany = async (items) => {
+    try {
+      const picked = await invoke('pick_path', { directory: true, multiple: false, filters: [] });
+      if (!picked) return { ok: false, canceled: true };
+      const dest = Array.isArray(picked) ? picked[0] : picked;
+      const paths = [];
+      for (const it of (items || [])) {
+        const hit = (shotIndex || []).find((x) => String(x.instanceId) === String(it.instanceId) && String(x.fileName) === String(it.filename));
+        if (hit?.path) paths.push(String(hit.path));
+      }
+      if (!paths.length) return { ok: false, error: 'Скриншоты не найдены' };
+      const copied = (await invoke('wm_export_files', { destDir: String(dest), paths })) || [];
+      return { ok: true, count: copied.length };
+    } catch (e) { return { ok: false, error: errText(e) }; }
+  };
+
+  // ---------- Master game options (remember this build's options.txt, apply it to another) ----------
+  const MASTER_OPTIONS_KEY = 'winmoding.masterOptions.v1';
+  const readStoredJson = (key) => { try { return JSON.parse(localStorage.getItem(key) || 'null'); } catch { return null; } };
+  const writeStoredJson = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* ignore */ } };
+  api.masterOptions = api.masterOptions || {};
+  api.masterOptions.status = async (instanceId) => {
+    try {
+      const entries = (await invoke('wm_list_dir', { path: await fullRel(instanceId, '') })) || [];
+      const hasFile = entries.some((e) => String(e.name || '').toLowerCase() === 'options.txt');
+      const master = readStoredJson(MASTER_OPTIONS_KEY);
+      return { ok: true, hasFile, state: hasFile ? 'ready' : 'nofile', hasMaster: !!(master && master.content) };
+    } catch (e) { return { ok: false, hasFile: false, error: errText(e) }; }
+  };
+  api.masterOptions.capture = async (instanceId) => {
+    try {
+      const path = await fullRel(instanceId, 'options.txt');
+      const content = String(await invoke('wm_read_text_file', { path }));
+      const lines = content.split(String.fromCharCode(10));
+      const count = lines.filter((line) => line.indexOf(':') > 0).length;
+      writeStoredJson(MASTER_OPTIONS_KEY, { content, savedAt: Date.now(), count });
+      return { ok: true, count };
+    } catch (e) { return { ok: false, error: errText(e) }; }
+  };
+  api.masterOptions.apply = async (instanceId) => {
+    try {
+      const master = readStoredJson(MASTER_OPTIONS_KEY);
+      if (!master || !master.content) return { ok: false, error: 'Сначала запомните настройки игры в любой сборке.' };
+      const path = await fullRel(instanceId, 'options.txt');
+      const target = String(await invoke('wm_read_text_file', { path }));
+      const NL = String.fromCharCode(10);
+      const masterMap = new Map();
+      for (const line of String(master.content).split(NL)) {
+        const i = line.indexOf(':');
+        if (i > 0) masterMap.set(line.slice(0, i), line.slice(i + 1));
+      }
+      const out = [];
+      const seen = new Set();
+      let changed = 0;
+      for (const line of target.split(NL)) {
+        const i = line.indexOf(':');
+        if (i > 0 && masterMap.has(line.slice(0, i))) {
+          const key = line.slice(0, i);
+          seen.add(key);
+          const next = key + ':' + masterMap.get(key);
+          if (next !== line) changed += 1;
+          out.push(next);
+        } else {
+          out.push(line);
+        }
+      }
+      for (const [key, value] of masterMap) {
+        if (!seen.has(key)) { out.push(key + ':' + value); changed += 1; }
+      }
+      if (changed > 0) {
+        try { await invoke('wm_write_text_file', { path: path + '.winmoding-bak', content: target }); } catch { /* backup is best-effort */ }
+        await invoke('wm_write_text_file', { path, content: out.join(NL) });
+      }
+      return { ok: true, changed, note: changed ? ('Готово, изменено параметров: ' + changed + '. Прежний файл настроек сохранён как options.txt.winmoding-bak. Запустите игру, чтобы увидеть результат.') : 'Настройки этой сборки уже совпадают с эталоном.' };
+    } catch (e) { return { ok: false, error: errText(e) }; }
+  };
+  api.masterOptions.clear = async () => { try { localStorage.removeItem(MASTER_OPTIONS_KEY); } catch { /* ignore */ } return { ok: true }; };
+  api.masterOptions.get = async () => ({ ok: true, master: readStoredJson(MASTER_OPTIONS_KEY) });
+
+  // ---------- Honest answers for operations that are not implemented in Rust yet ----------
+  api.java = api.java || {};
+  api.java.browse = async () => {
+    try {
+      const picked = await invoke('pick_path', { directory: false, multiple: false, filters: ['exe'] });
+      if (!picked) return { ok: false, canceled: true };
+      return { ok: true, path: String(Array.isArray(picked) ? picked[0] : picked) };
+    } catch (e) { return { ok: false, error: errText(e) }; }
+  };
+  api.instances.checkPackUpdate = async () => ({ ok: false, error: 'Проверка обновлений сборки пока недоступна' });
+  api.instances.updatePack = async () => ({ ok: false, error: 'Обновление сборки пока недоступно' });
+  api.app.createShortcut = async () => ({ ok: false, error: 'Создание ярлыков на рабочем столе пока недоступно' });
+  api.installs = api.installs || {};
+  api.installs.control = async () => ({ ok: false, error: 'Пауза и отмена загрузок пока не поддерживаются' });
+
+  // Горизонт (Rust/Horizon): нативные моды и выбор релиза в этой сборке не реализованы —
+  // честно сообщаем об этом вместо ложного успеха и падений в UI.
+  api.instances.horizonReleases = async () => ({ ok: false, error: 'Выбор версии Horizon пока недоступен в этой сборке лаунчера' });
+  api.instances.setHorizonVersion = async () => ({ ok: false, error: 'Выбор версии Horizon пока недоступен в этой сборке лаунчера' });
+  api.horizonNative = api.horizonNative || {};
+  api.horizonNative.status = async () => ({ ok: false, error: 'Нативные моды Horizon пока недоступны в этой сборке лаунчера' });
+  api.horizonNative.build = async () => ({ ok: false, error: 'Сборка нативных модов Horizon пока недоступна в этой сборке лаунчера' });
+  api.horizonNative.setProfile = async () => ({ ok: false, error: 'Профиль сборки Horizon пока недоступен' });
+  api.horizonNative.setGithubToken = async () => ({ ok: false, error: 'Токен GitHub для сборки Horizon пока недоступен' });
+  api.horizonNative.clearGithubToken = async () => ({ ok: false, error: 'Токен GitHub для сборки Horizon пока недоступен' });
+  api.horizonMods = api.horizonMods || {};
+  const horizonUnavailable = 'Моды Horizon пока недоступны в этой сборке лаунчера';
+  api.horizonMods.list = async () => ({ ok: false, items: [], error: horizonUnavailable });
+  api.horizonMods.setEnabled = async () => ({ ok: false, error: horizonUnavailable });
+  api.horizonMods.remove = async () => ({ ok: false, error: horizonUnavailable });
+  api.horizonMods.pickFiles = async () => ({ ok: false, added: [], errors: [], error: horizonUnavailable });
+  api.horizonMods.installGithub = async () => ({ ok: false, added: [], errors: [], error: horizonUnavailable });
+  api.horizonMods.installDropped = async () => ({ ok: false, added: [], errors: [], error: horizonUnavailable });
+  api.horizonMods.catalog = async () => ({ ok: false, projects: [], error: horizonUnavailable });
+  api.horizonMods.installProject = async () => ({ ok: false, error: horizonUnavailable });
+
+  // ---------- Recents: real saved worlds across builds, dismissal remembered locally ----------
+  const RECENTS_DISMISS_KEY = 'winmoding.recentsDismissed.v1';
+  const readRecentsDismissed = () => { try { return JSON.parse(localStorage.getItem(RECENTS_DISMISS_KEY) || '{}') || {}; } catch { return {}; } };
+  const quickPlayOk = (version) => {
+    const parts = String(version || '').split('.');
+    const major = Number(parts[0] || 0);
+    const minor = Number(parts[1] || 0);
+    return major > 1 || (major === 1 && minor >= 20);
+  };
+  api.recents = api.recents || {};
+  api.recents.worlds = async () => {
+    try {
+      const rows = (await invoke('wm_overview')) || [];
+      const dismissed = readRecentsDismissed();
+      const out = [];
+      for (const r of rows) {
+        let worlds = [];
+        try { worlds = (await invoke('wm_instance_worlds', { id: r.id })) || []; } catch { worlds = []; }
+        for (const w of worlds) {
+          if (dismissed['world:' + r.id + ':' + w.name]) continue;
+          const modified = Number(w.modified || 0) * 1000;
+          out.push({
+            kind: 'world', instanceId: r.id, instanceName: r.name, instanceIcon: r.icon || null,
+            instanceLoader: String(r.loader || 'vanilla').toLowerCase(), instanceMcVersion: r.gameVersion || '',
+            folderName: w.name, levelName: w.name, icon: w.icon || null,
+            lastPlayed: modified, mtime: modified, size: Number(w.size || 0),
+            canQuickPlay: quickPlayOk(r.gameVersion),
+          });
+        }
+      }
+      out.sort((a, b) => (b.lastPlayed || 0) - (a.lastPlayed || 0));
+      return { ok: true, items: out.slice(0, 12) };
+    } catch (e) { return { ok: false, items: [], error: errText(e) }; }
+  };
+  api.recents.servers = async () => ({ ok: true, items: [] });
+  api.recents.dismiss = async (kind, instanceId, itemKey) => {
+    const dismissed = readRecentsDismissed();
+    dismissed[String(kind) + ':' + String(instanceId) + ':' + String(itemKey)] = Date.now();
+    try { localStorage.setItem(RECENTS_DISMISS_KEY, JSON.stringify(dismissed)); } catch { /* ignore */ }
+    return { ok: true };
+  };
 
   // Player head (real skin face) for the account avatar; empty string when not available.
   api.auth.face = async (username, uuid) => {
@@ -1830,16 +2663,18 @@ const API_MAP = {
 
   api.settings.get = async () => {
     const s = await invoke('get_launcher_settings');
-    const javaPath = Object.values(s?.javaPaths || {})[0];
+    const pickJava = (v) => (typeof v === 'string' ? v : (v && typeof v === 'object' ? v.path : null));
+    const javaPaths = s?.javaPaths && typeof s.javaPaths === 'object' ? s.javaPaths : {};
+    const javaPath = pickJava(javaPaths.default) || Object.values(javaPaths).map(pickJava).find(Boolean) || null;
     return {
       theme: 'winmoding',
       accentColor: 'green',
       accentCustom: '#2fa86b',
       uiMode: 'old',
-      avatarMode: 'classic',
+      avatarMode: 'skin',
       interfaceStyle: 'liquid',
       animations: true,
-      homeLayoutChosen: true,
+      homeLayoutChosen: false,
       homeLayout: 'library',
       glassOpacity: 50,
       glassBlur: 50,
@@ -1856,11 +2691,57 @@ const API_MAP = {
       telemetry: false,
       ...readUiPrefs(),
       maxMemoryMb: Number(s?.memoryMax || 4096),
-      javaPath: typeof javaPath === 'string' ? javaPath : javaPath?.path || null,
+      javaPath: javaPath || '',
+      javaArgs: Array.isArray(s?.extraLaunchArgs) ? s.extraLaunchArgs.join(' ') : '',
+      discordPresence: s?.discordRpc !== false,
       discordRpc: s?.discordRpc !== false,
       screenshotKey: s?.screenshotKey || 'F2',
     };
   };
+
+  // Keep the Rust settings in step with the Settings page: global Java path,
+  // extra JVM flags, memory, Discord RPC and the screenshot key really apply
+  // to launched games (the localStorage copy alone is only for UI preferences).
+  api.settings.set = async (patch) => {
+    const p = patch && patch.key && patch.value !== undefined ? { [patch.key]: patch.value } : (patch || {});
+    saveUiPrefs(p);
+    const s = await invoke('get_launcher_settings');
+    if (p.maxMemoryMb || p.memoryMax) {
+      const next = Number(p.maxMemoryMb || p.memoryMax);
+      if (Number.isFinite(next) && next >= 512) s.memoryMax = next;
+    }
+    const discord = p.discordPresence !== undefined ? p.discordPresence : p.discordRpc;
+    if (discord !== undefined) s.discordRpc = !!discord;
+    if (p.screenshotKey) s.screenshotKey = String(p.screenshotKey);
+    if (p.javaPath !== undefined) {
+      const jp = String(p.javaPath || '').trim();
+      if (!jp) {
+        s.javaPaths = {};
+      } else {
+        let resolved = jp;
+        let major = null;
+        try {
+          const list = (await invoke('detect_java')) || [];
+          const low = jp.toLowerCase();
+          const hit = list.find((j) => String(j.path || '').toLowerCase() === low)
+            || list.find((j) => String(j.path || '').toLowerCase().endsWith('\\' + low) || String(j.path || '').toLowerCase().endsWith('/' + low))
+            || ((low === 'java' || low === 'javaw' || low === 'javaw.exe') ? list[0] : null);
+          if (hit) { resolved = String(hit.path || jp); major = Number(hit.major) || null; }
+        } catch {}
+        // "default" applies to every Java major version (see settings::java_path_for).
+        const javaPaths = { default: { path: resolved } };
+        if (major) javaPaths[String(major)] = { path: resolved };
+        s.javaPaths = javaPaths;
+      }
+    }
+    if (p.javaArgs !== undefined) s.extraLaunchArgs = splitArgsText(p.javaArgs);
+    await invoke('set_launcher_settings', { settings: s });
+    return { ok: true };
+  };
+
+  api.system = api.system || {};
+  api.system.appDirectory = () => invoke('app_directory').catch(() => '');
+  api.system.openPath = (p) => invoke('open_external', { url: String(p || '') }).catch(() => {});
 
   // One Tauri call with cached icon data URLs instead of N calls per instance.
   api.instances.list = async () => {
@@ -1874,45 +2755,114 @@ const API_MAP = {
     cachedInstances = rows.map((r) => ({
       id: r.id, name: r.name, gameVersion: r.gameVersion, loader: r.loader, loaderVersion: r.loaderVersion,
     }));
-    return rows.map((r) => ({
-      id: r.id,
-      name: r.name,
-      loader: String(r.loader || 'vanilla').toLowerCase(),
-      mcVersion: r.gameVersion,
-      loaderVersion: r.loaderVersion || null,
-      javaMajor: null,
-      icon: r.icon || null,
-      iconLayers: null,
-      ...wmMeta(r),
-      createdAt: 0,
-      modCount: 0,
-      sizeMb: 0,
-      running: !!r.running,
-    }));
+    const now = Date.now();
+    const list = [];
+    for (const r of rows) {
+      const base = wmMeta(r);
+      const id = String(r.id);
+      const running = !!r.running;
+      let active = activeSessions.get(id);
+      // 1) A session that was still open when the launcher closed. If the game is running,
+      // keep counting from its original start; if it already exited, close it at the last
+      // known activity (latest.log mtime) or the last time the launcher saw it running.
+      if (active && active.restored) {
+        active.restored = false;
+        if (!running) {
+          let endAt = Number(active.lastSeen) || now;
+          try {
+            const logged = Number(await invoke('instance_last_activity', { id }));
+            if (logged > endAt) endAt = logged;
+          } catch {}
+          finishSession(id, Math.min(now, Math.max(Number(active.lastSeen) || 0, endAt)));
+          active = null;
+        } else {
+          active.adopted = true;
+        }
+      }
+      // 2) A game that survived a launcher restart (or was started outside the launcher):
+      // adopt it with the real process start time instead of "now".
+      if (running && !active && !reportedExits.has(id)) {
+        let startAt = now;
+        try {
+          const since = Number(await invoke('instance_running_since', { id }));
+          if (since > 0 && since <= now) startAt = since;
+        } catch {}
+        startSession(id, null, startAt, { adopted: true });
+        active = activeSessions.get(id);
+      }
+      // 3) The game process ended: persist the session and close it.
+      if (!running && active) {
+        finishSession(id);
+        active = null;
+      }
+      if (active && running) touchSession(active, now);
+      // Session ledger is the single source of truth for every screen.
+      let completedMs = sessionLedgerTotalMs(id);
+      if (!active && !running) {
+        completedMs = reconcileInstanceLedger(id, base.totalPlaytimeMs, base.lastPlayed);
+      }
+      const liveMs = active ? Math.max(0, now - Number(active.start || now)) : 0;
+      const totalPlaytimeMs = completedMs + liveMs;
+      const lastSessionEnd = latestSessionEnd(id);
+      list.push({
+        id: r.id,
+        name: r.name,
+        loader: String(r.loader || 'vanilla').toLowerCase(),
+        mcVersion: r.gameVersion,
+        loaderVersion: r.loaderVersion || null,
+        javaMajor: null,
+        icon: r.icon || null,
+        iconLayers: null,
+        ...base,
+        totalPlaytimeMs,
+        playtime: Math.floor(totalPlaytimeMs / 1000),
+        lastPlayed: active ? Number(active.start) : (lastSessionEnd || base.lastPlayed),
+        createdAt: 0,
+        modCount: 0,
+        sizeMb: 0,
+        running: running || !!active,
+      });
+    }
+    const rowIds = new Set(rows.map((r) => String(r.id)));
+    for (const staleId of [...activeSessions.keys()]) {
+      if (!rowIds.has(staleId)) {
+        activeSessions.delete(staleId);
+        dropOpenSession(staleId);
+      }
+    }
+    return list;
   };
   api.instances.runningIds = async () => {
     try {
       const rows = (await invoke('wm_overview')) || [];
-      return new Set(rows.filter((r) => r.running).map((r) => r.id));
+      return [...new Set(rows.filter((r) => r.running).map((r) => r.id))];
     } catch {
       const ids = cachedInstances.length ? cachedInstances : ((await invoke('list_instances')) || []);
       const set = new Set();
       for (const r of ids) {
         if (await invoke('instance_is_running', { id: r.id }).catch(() => false)) set.add(r.id);
       }
-      return set;
+      return [...set];
     }
   };
   api.instances.isRunning = (id) => invoke('instance_is_running', { id: String(id) }).catch(() => false);
 
   const launchStarts = new Map();
-  api.instances.runningStartTimes = () => Promise.resolve(Object.fromEntries(launchStarts));
-  api.instances.launch = async (id, opts) => {
+  api.instances.runningStartTimes = () => {
+    const out = Object.fromEntries(launchStarts);
+    for (const [key, cur] of activeSessions) {
+      if (cur && cur.start && !out[key]) out[key] = Number(cur.start);
+    }
+    return Promise.resolve(out);
+  };
+  api.instances.launch = async (id, opts, forceRestart) => {
     const key = String(id);
     reportedExits.delete(key);
     emit('instances.onProgress', { instanceId: key, stage: 'preparing' });
-    const account = await api.auth.getAccount();
-    const accountId = account?.id || (await loadAccounts())[0]?.id;
+    const accounts = await loadAccounts().catch(() => []);
+    const account = (opts?.accountId && accounts.find((a) => a.id === opts.accountId))
+      || accounts.find((a) => a.isMain) || accounts[0] || null;
+    const accountId = account?.id || opts?.accountId || null;
     if (!accountId) {
       emit('instances.onProgress', { instanceId: key, stage: 'error', error: 'Нет аккаунта' });
       return { ok: false, error: 'Нет аккаунта — добавьте его на странице «Аккаунты»' };
@@ -1931,7 +2881,7 @@ const API_MAP = {
         world: opts?.world || null,
       });
       launchStarts.set(key, Date.now());
-      startSession(key, account);
+      startSession(key, account, Date.now());
       emit('instances.onProgress', { instanceId: key, stage: 'running' });
       watchGame(key);
       return { ok: true, launchId: receipt?.launchId || null };
@@ -1978,7 +2928,13 @@ const API_MAP = {
   };
   api.instances.getLiveLog = async (id) => {
     const res = await invoke('logs_get_latest_log_cursor', { profilePath: String(id), cursor: 0 }).catch(() => null);
-    return res?.output ? String(res.output).split(/\r?\n/) : [];
+    // Every entry must end with a newline: the log buffer joins entries as-is and
+    // LogTab splits the joined text by lines (otherwise the whole log is one line).
+    const out = String(res?.output || '');
+    if (!out) return [];
+    const lines = out.split(/\r?\n/);
+    if (lines.length && lines[lines.length - 1] === '') lines.pop();
+    return lines.map((l) => l + '\n');
   };
   api.instances.listLogFiles = async (id) => {
     const files = await invoke('logs_get_logs', { profilePath: String(id) }).catch(() => []);
@@ -1990,9 +2946,11 @@ const API_MAP = {
   };
   api.instances.repair = async (id) => {
     const key = String(id);
-    const rec = cachedInstances.find((r) => r.id === key) || (await invoke('list_instances').catch(() => []))[0];
     try {
-      await invoke('install_game', { versionId: String(rec?.gameVersion || '') });
+      const rows = (await invoke('list_instances').catch(() => [])) || [];
+      const rec = cachedInstances.find((r) => r.id === key) || rows.find((r) => r.id === key);
+      if (!rec) return { ok: false, error: 'Сборка не найдена' };
+      await invoke('install_game', { versionId: String(rec.gameVersion || rec.game_version || '') });
       return { ok: true };
     } catch (e) {
       return { ok: false, error: e?.message || String(e) };
@@ -2012,7 +2970,7 @@ const API_MAP = {
   const prettySkinName = (name) => {
     const s = String(name || '').trim();
     if (!s) return 'Скин';
-    if (/^ms-[0-9a-f]{6,}$/i.test(s)) return 'Скин Microsoft';
+    if (/^ms-[0-9a-f-]{6,}$/i.test(s)) return 'Скин Microsoft';
     return s;
   };
   const mapSkin = (s) => ({ id: s.name, name: prettySkinName(s.name), rawName: s.name, variant: s.slim ? 'slim' : 'classic', dataUrl: s.data || null, file: s.file });
@@ -2066,17 +3024,19 @@ const API_MAP = {
   // Live logs and crash events from the Rust game watcher.
   void rawListen('game-log', (p) => {
     if (!p || !p.instanceId) return;
-    emit('instances.onLog', { instanceId: String(p.instanceId), line: String(p.line || '') });
+    const raw = String(p.line || '');
+    emit('instances.onLog', { instanceId: String(p.instanceId), line: raw.endsWith('\n') ? raw : raw + '\n' });
   });
   void rawListen('process', (p) => {
     const id = p?.uuid || p?.profilePathId || p?.instanceId;
     if (!id) return;
     const key = String(id);
     if (p.event === 'crashed') {
+      const alreadyExited = reportedExits.has(key);
       reportedExits.add(key);
       finishSession(key);
       emit('instances.onCrash', { instanceId: key, analysis: crashFinding(p.message, 1) });
-      emit('instances.onExit', { instanceId: key, code: 1 });
+      if (!alreadyExited) emit('instances.onExit', { instanceId: key, code: 1 });
     } else if (p.event === 'finished') {
       if (reportedExits.has(key)) return;
       reportedExits.add(key);

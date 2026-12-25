@@ -71,7 +71,7 @@
   padding: 22px 24px 24px;
   border-radius: var(--radius-lg);
   border: 1.5px solid var(--glass-border-strong);
-  background: color-mix(in srgb, var(--accent) 7%, #08120c);
+  background: color-mix(in srgb, var(--accent) 7%, var(--select-panel));
   box-shadow: 0 24px 80px rgba(0, 0, 0, 0.55);
   animation: modal-pop-in .28s var(--ease-spring);
 }

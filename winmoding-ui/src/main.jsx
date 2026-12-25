@@ -14,6 +14,7 @@ import './index.css';
 import './liquid-glass.css';
 import './appearance.css';
 import './wincontrols.css';
+import './interface-skins.css';
 import unslopCss from './unslop.css?raw';
 import { installExitAnimations } from './utils/exitAnimations.js';
 
@@ -35,12 +36,15 @@ function setUiMode(mode) {
 }
 window.__wmSetUiMode = setUiMode;
 
+// Interface choice + ui mode before the first paint: never show Graphite/light-theme
+// variables while Play or Legacy is active, and never flash the Library palette.
+let initialPrefs = {};
+try { initialPrefs = JSON.parse(localStorage.getItem('winmoding.uiPrefs') || '{}') || {}; } catch { /* default look */ }
+const initialInterface = initialPrefs.homeLayoutChosen === true && (initialPrefs.homeLayout === 'play' || initialPrefs.homeLayout === 'legacy')
+  ? initialPrefs.homeLayout : 'library';
+document.documentElement.dataset.interface = initialInterface;
 (function applyInitialUiMode() {
-  let mode = 'old';
-  try {
-    const prefs = JSON.parse(localStorage.getItem('winmoding.uiPrefs') || '{}');
-    if (prefs && prefs.uiMode === 'new') mode = 'new';
-  } catch { /* default glass style */ }
+  const mode = initialInterface === 'library' && initialPrefs.uiMode === 'new' ? 'new' : 'old';
   setUiMode(mode);
 })();
 

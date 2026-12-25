@@ -54,7 +54,17 @@ function flushQueue() {
 function apply() {
   const off = enabled && inactive;
   document.documentElement.toggleAttribute('data-inactive', off);
-  if (!off && deferred.size) {
+  if (off) {
+    // Going to the background: drop any queued frame-cap callbacks and the pending
+    // frame, moving queued loops into the deferred list until the window returns.
+    if (capRaf) { realCancel(capRaf); capRaf = 0; }
+    if (queue.size) {
+      for (const cb of queue.values()) deferred.set(++nextId, cb);
+      queue.clear();
+    }
+    return off;
+  }
+  if (deferred.size) {
     const list = [...deferred.entries()];
     deferred.clear();
     release(list);

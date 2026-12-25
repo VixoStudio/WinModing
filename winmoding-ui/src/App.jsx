@@ -13,6 +13,7 @@ import { matchesBinding, DEFAULT_KEYBINDINGS } from './utils/keybind.js';
 import CommandPalette from './components/CommandPalette.jsx';
 import { usePresence } from './utils/usePresence.js';
 import DialogHost from './components/DialogHost.jsx';
+import InterfaceChoice from './components/InterfaceChoice.jsx';
 import { useAutoAnimate } from '@formkit/auto-animate/react';
 import { wmConfirm, wmAlert } from './utils/dialog.js';
 
@@ -43,10 +44,13 @@ const Search = lazyPage(() => import('./pages/Search.jsx'));
 const Settings = lazyPage(() => import('./pages/Settings.jsx'));
 const Skins = lazyPage(() => import('./pages/Skins.jsx'));
 const Screenshots = lazyPage(() => import('./pages/Screenshots.jsx'));
-const Schematics = lazyPage(() => import('./pages/Schematics.jsx'));
 const Stats = lazyPage(() => import('./pages/Stats.jsx'));
 const Modrinth = lazyPage(() => import('./pages/Modrinth.jsx'));
 const ProjectPage = lazyPage(() => import('./components/ProjectPage.jsx'));
+// The two alternative home screens carry their own heavy parts (the 3D character
+// viewer is three.js), so they load on demand only when chosen in Interface settings.
+const HomePlay = lazyPage(() => import('./pages/HomePlay.jsx'));
+const HomeLegacy = lazyPage(() => import('./pages/HomeLegacy.jsx'));
 
 // An install call that throws (instead of answering { ok: false }) would leave its card
 // "downloading" forever and the same pack impossible to start again — turn it into an error result.
@@ -105,7 +109,10 @@ export default function App() {
       window.api.auth.getAccount(),
       window.api.settings.get(),
     ]);
-    if (inst.status === 'fulfilled') setInstances(inst.value);
+    if (inst.status === 'fulfilled') {
+      setInstances(inst.value);
+      setRunningIds(new Set(inst.value.filter((i) => i.running).map((i) => i.id)));
+    }
     if (acc.status === 'fulfilled') setAccount(acc.value);
     if (s.status === 'fulfilled') setSettings(s.value);
     window.dispatchEvent(new CustomEvent('winmoding:refresh'));
@@ -159,6 +166,24 @@ export default function App() {
     return () => { offProgress(); offExit(); offCrash(); };
   }, []);
 
+  // While a game is running, refresh instances every second so playtime ticks live everywhere.
+  const runningCount = runningIds.size;
+  useEffect(() => {
+    if (!runningCount) return undefined;
+    const timer = setInterval(() => {
+      window.api.instances.list().then((list) => {
+        setInstances(list);
+        // Keeps adopted games (started before a launcher restart) and closed windows in sync.
+        setRunningIds((prev) => {
+          const next = new Set(list.filter((i) => i.running).map((i) => i.id));
+          if (next.size === prev.size && [...next].every((id) => prev.has(id))) return prev;
+          return next;
+        });
+      }).catch(() => {});
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [runningCount]);
+
   // Quick-launch from the Windows taskbar jump list: either the launcher was
   // already running (event) or was just started by it (pending id, picked up
   // once the instance list has loaded).
@@ -209,14 +234,12 @@ export default function App() {
     onImportInstance: startLauncherImport,
   };
 
-  // The sidebar entry disappears the moment this is turned off — bounce
-  // away from the page itself too, in case it was open when that happened.
+  // «Схематики» — незавершённый раздел, он убран из интерфейса и командной
+  // палитры. Если страница открыта по старой ссылке/из истории — возвращаем на главную.
   useEffect(() => {
-    if (settings && !settings.showBuilderTools && current.page === 'schematics') {
-      navigate('home');
-    }
+    if (current.page === 'schematics') navigate('home');
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settings?.showBuilderTools]);
+  }, [current.page]);
 
   const showSearchPage = settings?.showSearchPage !== false;
   useEffect(() => {
@@ -267,7 +290,7 @@ export default function App() {
     if (!settings) return;
     applyAppearance(settings, bgUrl);
   }, [settings?.theme, settings?.accentColor, settings?.accentCustom, settings?.glassOpacity, settings?.glassBlur, settings?.uiMode,
-    settings?.bgDim, settings?.bgBlur, settings?.density, bgUrl, !!settings]);
+    settings?.homeLayout, settings?.bgDim, settings?.bgBlur, settings?.density, bgUrl, !!settings]);
   useEffect(() => {
     if (settings) window.api.appearance.setZoom(uiZoomFactor(settings));
   }, [settings?.uiScale, !!settings]);
@@ -461,8 +484,12 @@ export default function App() {
       return;
     }
     const status = { pause: 'paused', resume: 'running', cancel: 'cancelling' }[action];
-    setInstalls((prev) => prev.map((i) => (i.id === id ? { ...i, status } : i)));
-    await window.api.installs.control(id, action);
+    const res = await window.api.installs.control(id, action).catch((e) => ({ ok: false, error: String(e) }));
+    if (res?.ok) {
+      setInstalls((prev) => prev.map((i) => (i.id === id ? { ...i, status } : i)));
+    } else if (res && res.ok === false) {
+      await wmAlert(res.error || 'Управление загрузкой пока недоступно.');
+    }
   }
 
   function dismissInstall(id) {
@@ -512,10 +539,24 @@ export default function App() {
   }, [current, activeInstance]);
 
   const showApp = dataReady;
+  const homeLayout = settings?.homeLayout === 'play' || settings?.homeLayout === 'legacy' ? settings.homeLayout : 'library';
+  const gameHome = current.page === 'home' && homeLayout !== 'library';
+  // «Игровой» и «Лаунчер» — самостоятельные полноэкранные интерфейсы: боковая
+  // панель «Библиотеки» им не показывается ни на одной странице, включая настройки.
+  const ownChrome = homeLayout !== 'library';
+
+  function chooseInterface(id) {
+    const next = { homeLayout: id, homeLayoutChosen: true };
+    setSettings((prev) => ({ ...(prev || {}), ...next }));
+    window.api.settings.set(next).catch(() => {});
+  }
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${ownChrome ? 'no-sidebar' : ''}`}>
       {!showApp && <LoadingScreen />}
+      {showApp && settings && settings.homeLayoutChosen !== true && (
+        <InterfaceChoice onChoose={chooseInterface} />
+      )}
       <div className="bg-scene" />
       <div className="bg-photo" />
       <TitleBar
@@ -534,8 +575,10 @@ export default function App() {
         onStopInstance={stopInstance}
         onRefresh={refreshAll}
       />
-      <Sidebar page={current.page === 'project' ? 'search' : current.page} onNavigate={navigate} account={account} onOpenAccounts={() => setAccountsOpen(true)} showBuilderTools={!!settings?.showBuilderTools} showStats={showStatsTab} showSearch={showSearchPage} avatarMode={settings?.avatarMode || 'classic'} />
-      <div className="main-content" ref={contentAnimRef}>
+      {!ownChrome && (
+        <Sidebar page={current.page === 'project' ? 'search' : current.page} onNavigate={navigate} account={account} onOpenAccounts={() => setAccountsOpen(true)} showBuilderTools={false} showStats={showStatsTab} showSearch={showSearchPage} avatarMode={settings?.avatarMode || 'skin'} />
+      )}
+      <div className={`main-content ${gameHome ? (homeLayout === 'play' ? 'hp-main' : 'legacy-main') : ''}`} ref={contentAnimRef}>
       {/* Search keeps its own boundary and stays mounted (hidden) while a project is open, so its query/results survive going back. */}
       {showSearchPage && (searchVisited || current.page === 'search') && (
         <ErrorBoundary key="search-page">
@@ -548,7 +591,7 @@ export default function App() {
       )}
       <ErrorBoundary key={`${current.page}:${current.params?.id || ''}`}>
         <Suspense fallback={null}>
-        {current.page === 'home' && (
+        {current.page === 'home' && homeLayout === 'library' && (
           <Home
             {...tileProps}
             instances={instances}
@@ -557,6 +600,28 @@ export default function App() {
             onInstanceUpdated={handleInstanceRenamed}
             onInstanceDeleted={handleInstanceDeleted}
             onOpenLibraryFolder={(folderId) => navigate('library', { folderId })}
+          />
+        )}
+        {current.page === 'home' && homeLayout === 'play' && (
+          <HomePlay
+            {...tileProps}
+            instances={instances}
+            account={account}
+            onNavigate={navigate}
+            onOpenInstance={openInstance}
+            onOpenAccounts={() => setAccountsOpen(true)}
+            onInstanceCreated={handleInstanceCreated}
+          />
+        )}
+        {current.page === 'home' && homeLayout === 'legacy' && (
+          <HomeLegacy
+            {...tileProps}
+            instances={instances}
+            account={account}
+            onNavigate={navigate}
+            onOpenInstance={openInstance}
+            onOpenAccounts={() => setAccountsOpen(true)}
+            onInstanceCreated={handleInstanceCreated}
           />
         )}
         {current.page === 'project' && (
@@ -614,7 +679,6 @@ export default function App() {
           <Skins account={account} onAccountChange={setAccount} />
         )}
         {current.page === 'screenshots' && <Screenshots />}
-        {current.page === 'schematics' && settings?.showBuilderTools && <Schematics instances={instances} />}
         {current.page === 'stats' && showStatsTab && <Stats instances={instances} onInstanceChanged={handleInstanceRenamed} />}
         {current.page === 'modrinth' && <Modrinth instances={instances} />}
         </Suspense>

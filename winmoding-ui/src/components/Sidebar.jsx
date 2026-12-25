@@ -5,7 +5,7 @@ import AccountFace from './AccountFace.jsx';
 import { useOrder } from '../utils/useOrder.js';
 
 export default function Sidebar({
-  page, onNavigate, account, onOpenAccounts, showBuilderTools, showStats, showSearch = true, avatarMode = 'classic',
+  page, onNavigate, account, onOpenAccounts, showBuilderTools, showStats, showSearch = true, avatarMode = 'skin',
 }) {
   // Icons can be dragged to change their order (saved in settings).
   const items = {
@@ -27,7 +27,7 @@ export default function Sidebar({
           onClick={onOpenAccounts}
           title={account ? `${account.name} — аккаунты` : 'Аккаунты'}
         >
-          <AccountFace account={account} size={48} plain={avatarMode !== 'skin'} />
+          <AccountFace account={account} size={48} plain={avatarMode === 'classic'} />
         </button>
       </div>
 

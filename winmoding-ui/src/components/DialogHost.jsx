@@ -7,6 +7,7 @@ export default function DialogHost() {
   const [value, setValue] = useState('');
   const inputRef = useRef(null);
   const confirmRef = useRef(null);
+  const cancelRef = useRef(null);
 
   useEffect(() => {
     setDialog(getDialogState());
@@ -20,12 +21,17 @@ export default function DialogHost() {
     if (!dialog) return undefined;
     const t = window.setTimeout(() => {
       if (dialog.kind === 'prompt') inputRef.current?.focus();
+      // Destructive confirmations start on "Отмена": a stray Enter must not delete anything.
+      else if (dialog.danger && cancelRef.current) cancelRef.current?.focus();
       else confirmRef.current?.focus();
     }, 30);
     function onKey(e) {
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancel(); }
       else if (e.key === 'Enter' && !e.shiftKey) {
         if (e.target?.tagName === 'TEXTAREA') return;
+        // In a danger dialog Enter only works when the user has deliberately
+        // moved focus to the confirm button — never blindly from the dialog body.
+        if (dialog.danger && document.activeElement !== confirmRef.current) return;
         e.preventDefault(); e.stopPropagation(); confirm();
       }
     }
@@ -60,7 +66,7 @@ export default function DialogHost() {
         )}
         <div className="wm-dialog-actions">
           {!dialog.single && (
-            <button type="button" className="btn wm-dialog-cancel" onClick={cancel}>{dialog.cancelLabel}</button>
+            <button ref={cancelRef} type="button" className="btn wm-dialog-cancel" onClick={cancel}>{dialog.cancelLabel}</button>
           )}
           <button
             ref={confirmRef}

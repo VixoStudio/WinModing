@@ -440,6 +440,8 @@ export default function HorizonModsTab({ instance }) {
       )}
       {showCatalog ? (
         <Catalog key={`${instance.id}:${instance.mcVersion}`} instance={instance} installed={installed} onInstalled={load} onMessage={setMessage} />
+      ) : items === null && error ? (
+        <div className="empty-state"><p>{error}</p></div>
       ) : items === null ? (
         <div className="progress-label">Сканирование папки сборки…</div>
       ) : (

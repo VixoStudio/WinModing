@@ -7,6 +7,7 @@ import { MEM_STEP, MEM_FLOOR, memoryCap, formatMb } from '../utils/memory.js';
 import GcPicker from './GcPicker.jsx';
 import IconBuilder from './IconBuilder.jsx';
 import IconFilePicker from './IconFilePicker.jsx';
+import { randomIconPair } from '../utils/iconGenerator.js';
 import { wmConfirm, wmAlert } from '../utils/dialog.js';
 
 const TABS = [
@@ -88,9 +89,10 @@ function HorizonVersionPicker({ instance, onInstallChanged }) {
     const res = await window.api.instances.setHorizonVersion(instance.id, value || null);
     setSaving(false);
     if (res.ok) {
-      onInstallChanged(res.instance);
+      if (res.instance) onInstallChanged?.(res.instance);
+      setError(null);
       setNote(value ? 'Версия сохранена. Лаунчер использует её при следующем запуске.' : 'Сборка будет играть последнюю версию Horizon.');
-    } else setError(res.error);
+    } else setError(res.error || 'Не удалось сохранить версию.');
   }
 
   // A version that is no longer listed stays in the list, so the current choice is always visible
@@ -184,7 +186,7 @@ function GameOptionsBlock({ instance }) {
     try {
       const r = kind === 'capture' ? await window.api.masterOptions.capture(instance.id) : await window.api.masterOptions.apply(instance.id);
       if (!r?.ok) setMsg({ ok: false, text: r?.error || 'Не получилось.' });
-      else if (kind === 'capture') setMsg({ ok: true, text: `Запомнено ${r.count} параметров, это теперь ваш эталон. Новые сборки получат его при первом запуске (если включено в Настройках → «Настройки игры»).` });
+      else if (kind === 'capture') setMsg({ ok: true, text: `Запомнено ${r.count} параметров, это теперь ваш эталон. Применить его к другой сборке можно вручную — кнопкой «Применить эталон» в её настройках.` });
       else setMsg({ ok: true, text: r.note || (r.changed ? `Готово, изменено параметров: ${r.changed}. Прежний файл настроек сохранён как options.txt.winmoding-bak. Запустите игру, чтобы увидеть результат.` : 'Настройки этой сборки уже совпадают с эталоном.') });
     } catch (e) { setMsg({ ok: false, text: e.message }); } finally { setBusy(null); loadStatus(); }
   }
@@ -212,7 +214,7 @@ function GameOptionsBlock({ instance }) {
         <ol style={{ margin: '6px 0 6px 18px', padding: 0 }}>
           <li>Запустите сборку, настройте игру как вам нравится (язык, звук, клавиши, графика) и выйдите из игры.</li>
           <li>Нажмите «Запомнить настройки игры»: они станут вашим эталоном.</li>
-          <li>Другую готовую сборку запустите один раз, выйдите из игры и нажмите в ней «Применить эталон». Новые сборки получат эталон сами.</li>
+          <li>Другую готовую сборку запустите один раз, выйдите из игры и нажмите в ней «Применить эталон». Эталон применяется только вручную, к выбранной сборке.</li>
         </ol>
         Применять эталон нужно <strong>только после первого запуска сборки</strong> и когда игра закрыта.
       </div>
@@ -256,12 +258,11 @@ function SharedServersBlock({ instance }) {
   );
 }
 
-// "Игра": everything that is about the game's own settings and servers for this build.
+// "Игра": everything that is about the game's own settings for this build.
 function GameTab({ instance }) {
   return (
     <div>
       <GameOptionsBlock instance={instance} />
-      <SharedServersBlock instance={instance} />
     </div>
   );
 }
@@ -269,7 +270,7 @@ function GameTab({ instance }) {
 function GeneralTab({ instance, onClose, onRenamed, onDeleted, onDuplicated }) {
   const [name, setName] = useState(instance.name);
   const [icon, setIcon] = useState(instance.icon);
-  const [iconLayers, setIconLayers] = useState(instance.iconLayers);
+  const [iconConfig, setIconConfig] = useState(() => randomIconPair());
   const [iconBusy, setIconBusy] = useState(false);
   const [iconError, setIconError] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -288,7 +289,7 @@ function GeneralTab({ instance, onClose, onRenamed, onDeleted, onDuplicated }) {
   useEffect(() => {
     setName(instance.name);
     setIcon(instance.icon);
-    setIconLayers(instance.iconLayers);
+    setIconConfig(randomIconPair());
     setMinMem(instance.minMemoryMb || '');
     setMaxMem(instance.maxMemoryMb || '');
   }, [instance.id]);
@@ -394,19 +395,18 @@ function GeneralTab({ instance, onClose, onRenamed, onDeleted, onDuplicated }) {
     if (!res.ok && !res.canceled) setIconError(res.error || 'Не удалось поставить иконку.');
     if (res.ok) {
       setIcon(res.instance.icon);
-      setIconLayers(null);
       onRenamed(res.instance);
     }
     else if (!res.canceled && res.error) await wmAlert(res.error);
   }
 
-  async function saveCraftedIcon(backgroundId, wormId) {
+  async function applyGeneratedIcon(dataUrl) {
     setIconBusy(true);
     setIconError(null);
     try {
-      const res = await window.api.instances.setIconPreset(instance.id, backgroundId, wormId);
-      if (!res.ok) {
-        setIconError(res.error || 'Не удалось сохранить иконку.');
+      const res = await window.api.instances.setIconData(instance.id, dataUrl);
+      if (!res?.ok) {
+        setIconError(res?.error || 'Не удалось сохранить иконку.');
         return;
       }
       setIcon(res.instance.icon);
@@ -448,7 +448,7 @@ function GeneralTab({ instance, onClose, onRenamed, onDeleted, onDuplicated }) {
             <IconFilePicker icon={icon} onClick={pickIcon} disabled={iconBusy} title="Изменить иконку: подойдёт любая картинка PNG, JPG, GIF или WebP до 25 МБ, лаунчер сам уменьшит её" />
           </div>
         </div>
-        <IconBuilder layers={iconLayers} currentIcon={icon} onChange={setIconLayers} onSave={saveCraftedIcon} disabled={iconBusy} />
+        <IconBuilder value={iconConfig} onChange={setIconConfig} onApply={applyGeneratedIcon} disabled={iconBusy} title="Сгенерировать иконку" />
         {iconBusy && <p className="settings-block-hint">Обрабатываю картинку…</p>}
         {iconError && <p className="error-text" style={{ marginTop: 8 }}>{iconError}</p>}
         <p className="settings-block-hint">Иконка сборки: любая картинка PNG, JPG, GIF или WebP до 25 МБ. Лаунчер сам уменьшит её до маленького квадратного значка.</p>

@@ -2,9 +2,11 @@ import { friendlyFetch } from '../utils/netError.js';
 
 const API = 'https://api.modrinth.com/v2';
 
+// All read-only Modrinth API calls go through the Rust HTTP pool (relays/mirrors, faster and reliable in RF networks).
 async function get(pathAndQuery) {
-  const res = await friendlyFetch(`${API}${pathAndQuery}`, 'Modrinth недоступен', 'api.modrinth.com');
-  return res.json();
+  const res = await window.api.modrinth.fetchJson(pathAndQuery);
+  if (res?.ok) return res.data;
+  throw new Error(res?.error || 'Modrinth недоступен');
 }
 
 export function searchProjects({
@@ -102,10 +104,15 @@ export function formatDuration(ms) {
   if (!ms || ms < 1000) return '0 секунд';
   const totalSeconds = Math.floor(ms / 1000);
   if (totalSeconds < 60) return `${totalSeconds} ${pluralRu(totalSeconds, 'секунда', 'секунды', 'секунд')}`;
-  const totalMinutes = Math.floor(totalSeconds / 60);
+  // Round to the nearest minute, same as the statistics cards ("1ч 6м" = "1 час 6 минут").
+  const totalMinutes = Math.round(totalSeconds / 60);
   if (totalMinutes < 60) return `${totalMinutes} ${pluralRu(totalMinutes, 'минута', 'минуты', 'минут')}`;
   const totalHours = Math.floor(totalMinutes / 60);
-  if (totalHours < 24) return `${totalHours} ${pluralRu(totalHours, 'час', 'часа', 'часов')}`;
+  const restMinutes = totalMinutes % 60;
+  if (totalHours < 24) {
+    const hours = `${totalHours} ${pluralRu(totalHours, 'час', 'часа', 'часов')}`;
+    return restMinutes > 0 ? `${hours} ${restMinutes} ${pluralRu(restMinutes, 'минута', 'минуты', 'минут')}` : hours;
+  }
   const totalDays = Math.floor(totalHours / 24);
   const restHours = totalHours % 24;
   if (restHours > 0) return `${totalDays} д ${restHours} ч`;

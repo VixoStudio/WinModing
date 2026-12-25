@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  HomeIcon, SearchIcon, LibraryIcon, SettingsIcon, ShirtIcon, CameraIcon, BarChartIcon, LayersIcon, BoxIcon, ModrinthIcon,
+  HomeIcon, SearchIcon, LibraryIcon, SettingsIcon, ShirtIcon, CameraIcon, BarChartIcon, BoxIcon, ModrinthIcon,
 } from './Icons.jsx';
 import searchMascot from '../assets/search-mascot.gif';
 
@@ -13,7 +13,6 @@ const PAGE_ITEMS = [
   { page: 'skins', label: 'Скины', Icon: ShirtIcon },
   { page: 'screenshots', label: 'Скриншоты', Icon: CameraIcon },
   { page: 'stats', label: 'Статистика', Icon: BarChartIcon, flag: 'showStatsTab' },
-  { page: 'schematics', label: 'Схематики', Icon: LayersIcon, flag: 'showBuilderTools' },
   { page: 'settings', label: 'Настройки', Icon: SettingsIcon },
 ];
 
@@ -71,7 +70,7 @@ export default function CommandPalette({
 
   return createPortal(
     <div className="cmdk-overlay" onMouseDown={onClose}>
-      <div className="cmdk-box" onMouseDown={(e) => e.stopPropagation()}>
+      <div className="cmdk-box" role="dialog" aria-modal="true" aria-label="Командная палитра" onMouseDown={(e) => e.stopPropagation()}>
         <div className="cmdk-input-row">
           <SearchIcon width={17} height={17} />
           <input
@@ -103,6 +102,11 @@ export default function CommandPalette({
           <div className="cmdk-mascot-slot" aria-hidden="true">
             <div className="cmdk-mascot"><img src={searchMascot} alt="" draggable={false} /></div>
           </div>
+        </div>
+        <div className="cmdk-foot" aria-hidden="true">
+          <span><kbd>↑</kbd><kbd>↓</kbd> выбор</span>
+          <span><kbd>Enter</kbd> открыть</span>
+          <span><kbd>Esc</kbd> закрыть</span>
         </div>
       </div>
     </div>,

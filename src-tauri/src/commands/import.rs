@@ -342,14 +342,19 @@ fn copy_tree(source: &Path, dest: &Path, depth: usize) -> Result<(), LauncherErr
     fs::create_dir_all(dest).map_err(|err| io_at(dest, err))?;
     for entry in fs::read_dir(source).map_err(|err| io_at(source, err))? {
         let Ok(entry) = entry else { continue };
+        // Never follow symlinks or junctions into foreign folders while importing.
+        let Ok(file_type) = entry.file_type() else { continue };
+        if file_type.is_symlink() {
+            continue;
+        }
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
         let target = dest.join(&name);
-        if path.is_dir() {
+        if file_type.is_dir() {
             if should_copy_dir(&name) {
                 copy_tree(&path, &target, depth + 1)?;
             }
-        } else if path.is_file() {
+        } else if file_type.is_file() {
             if name.eq_ignore_ascii_case("icon.png")
                 || name.eq_ignore_ascii_case("instance.cfg")
                 || name.eq_ignore_ascii_case("mmc-pack.json")
@@ -456,8 +461,12 @@ pub async fn import_instance_from_launcher(
         let _ = fs::remove_dir_all(&dest);
         return Err(err);
     }
-    if source_dir.join("icon.png").is_file() {
-        let _ = fs::copy(source_dir.join("icon.png"), dest.join("icon.png"));
+    for icon_name in ["icon.png", "icon.jpg", "icon.jpeg", "icon.webp"] {
+        let icon_src = source_dir.join(icon_name);
+        if icon_src.is_file() {
+            let _ = fs::copy(&icon_src, dest.join("icon.png"));
+            break;
+        }
     }
     let record = InstanceRecord {
         id,
@@ -489,4 +498,194 @@ pub async fn import_instance_from_launcher(
         }),
     );
     Ok(record)
+}
+
+/// One profile found in another launcher (no copying yet).
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportProfileInfo {
+    pub key: String,
+    pub root: String,
+    pub name: String,
+    pub loader: String,
+    pub mc_version: String,
+    pub icon: Option<String>,
+}
+
+fn profile_icon(dir: &Path) -> Option<String> {
+    for name in ["icon.png", "icon.jpg", "icon.jpeg", "icon.webp"] {
+        let path = dir.join(name);
+        if path.is_file() {
+            if let Some(url) = crate::content::file_data_url(&path) {
+                return Some(url);
+            }
+        }
+    }
+    None
+}
+
+fn scan_profiles(launcher: &str, base: &Path) -> Vec<ImportProfileInfo> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(base) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let profile = entry.path();
+        if !profile.is_dir() {
+            continue;
+        }
+        let key = entry.file_name().to_string_lossy().into_owned();
+        if key.starts_with('.') {
+            continue;
+        }
+        let Some(detected) = detect_profile(launcher, &profile) else {
+            continue;
+        };
+        let name = detected
+            .name
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| key.clone());
+        out.push(ImportProfileInfo {
+            key,
+            root: base.display().to_string(),
+            name: name.trim().chars().take(64).collect(),
+            loader: detected.loader,
+            mc_version: detected.game_version,
+            icon: profile_icon(&profile),
+        });
+    }
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out
+}
+
+/// List profiles of another launcher with names, loader, Minecraft version and icon.
+#[tauri::command]
+pub fn import_scan(launcher: String, path: String) -> Result<Vec<ImportProfileInfo>, LauncherError> {
+    let base = PathBuf::from(path.trim());
+    if !base.is_dir() {
+        return Err(LauncherError::Message(format!(
+            "launcher folder not found: {}",
+            base.display()
+        )));
+    }
+    Ok(scan_profiles(&launcher, &base))
+}
+
+fn dir_size(dir: &Path, depth: usize) -> u64 {
+    if depth > 16 {
+        return 0;
+    }
+    let mut total = 0u64;
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
+        if file_type.is_dir() {
+            total = total.saturating_add(dir_size(&entry.path(), depth + 1));
+        } else if let Ok(meta) = entry.metadata() {
+            total = total.saturating_add(meta.len());
+        }
+    }
+    total
+}
+
+/// Disk size of one foreign profile (for the import list).
+#[tauri::command]
+pub async fn import_profile_size(
+    launcher: String,
+    path: String,
+    key: String,
+) -> Result<u64, LauncherError> {
+    let _ = launcher;
+    let key = key.trim();
+    if key.is_empty() || key.contains('/') || key.contains('\\') || key == ".." {
+        return Err(LauncherError::Message("invalid profile name".into()));
+    }
+    let dir = PathBuf::from(path.trim()).join(key);
+    if !dir.is_dir() {
+        return Err(LauncherError::Message("profile folder not found".into()));
+    }
+    tokio::task::spawn_blocking(move || dir_size(&dir, 0))
+        .await
+        .map_err(|err| LauncherError::Message(err.to_string()))
+}
+
+/// Folder chosen by hand in the import dialog: figure out the launcher and list its profiles.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportFolderScan {
+    pub launcher: String,
+    pub root: String,
+    pub instances: Vec<ImportProfileInfo>,
+}
+
+const IMPORT_LAUNCHER_IDS: &[&str] = &[
+    "prismlauncher",
+    "multimc",
+    "gdlauncher",
+    "atlauncher",
+    "curseforgeapp",
+];
+
+#[tauri::command]
+pub fn import_detect_folder(path: String) -> Result<ImportFolderScan, LauncherError> {
+    let picked = PathBuf::from(path.trim());
+    if !picked.is_dir() {
+        return Err(LauncherError::Message(format!(
+            "folder not found: {}",
+            picked.display()
+        )));
+    }
+    // 1) The chosen folder itself is an instances directory.
+    for launcher in IMPORT_LAUNCHER_IDS {
+        let instances = scan_profiles(launcher, &picked);
+        if !instances.is_empty() {
+            return Ok(ImportFolderScan {
+                launcher: (*launcher).to_string(),
+                root: picked.display().to_string(),
+                instances,
+            });
+        }
+    }
+    // 2) The chosen folder contains the instances directory (e.g. launcher data folder).
+    if let Ok(entries) = fs::read_dir(&picked) {
+        for entry in entries.flatten() {
+            let sub = entry.path();
+            if !sub.is_dir() {
+                continue;
+            }
+            for launcher in IMPORT_LAUNCHER_IDS {
+                let instances = scan_profiles(launcher, &sub);
+                if !instances.is_empty() {
+                    return Ok(ImportFolderScan {
+                        launcher: (*launcher).to_string(),
+                        root: sub.display().to_string(),
+                        instances,
+                    });
+                }
+            }
+        }
+    }
+    // 3) A single profile folder was chosen: scan its parent.
+    if let Some(parent) = picked.parent() {
+        for launcher in IMPORT_LAUNCHER_IDS {
+            let instances = scan_profiles(launcher, parent);
+            if !instances.is_empty() {
+                return Ok(ImportFolderScan {
+                    launcher: (*launcher).to_string(),
+                    root: parent.display().to_string(),
+                    instances,
+                });
+            }
+        }
+    }
+    Err(LauncherError::Message(
+        "В выбранной папке не найдены сборки поддерживаемых лаунчеров".into(),
+    ))
 }

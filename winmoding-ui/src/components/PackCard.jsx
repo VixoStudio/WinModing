@@ -1,4 +1,4 @@
-import { DownloadIcon, HeartIcon, CalendarIcon, CheckIcon } from './Icons.jsx';
+import { DownloadIcon, HeartIcon, CalendarIcon, CheckIcon, BoxIcon } from './Icons.jsx';
 import { formatCount, formatRelativeDate } from '../api/modrinth.js';
 import { PLATFORM_CHIP } from '../utils/platforms.js';
 
@@ -10,7 +10,11 @@ export default function PackCard({ project, onClick, onDownload, downloading = f
       ) : null}
       <div className="pack-card-body">
         <div className="pack-card-title-row">
-          <img className="pack-card-icon" src={project.icon_url} alt="" onError={(e) => { e.currentTarget.style.visibility = 'hidden'; }} />
+          {project.icon_url ? (
+            <img className="pack-card-icon" src={project.icon_url} alt="" onError={(e) => { e.currentTarget.style.visibility = 'hidden'; }} />
+          ) : (
+            <span className="pack-card-icon pack-card-icon-fallback" aria-hidden="true"><BoxIcon width={18} height={18} /></span>
+          )}
           <div style={{ flex: 1, minWidth: 0 }}>
             <div className="pack-card-title">{project.title}</div>
             <div className="pack-card-author">{project.author}</div>

@@ -1,6 +1,6 @@
 [package]
 name = "winmoding"
-version = "0.3.5"
+version = "0.3.7"
 edition = "2021"
 rust-version = "1.77"
 description = "WinModing — Modrinth-based Minecraft launcher with CurseForge"

@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react';
 import {
   GlobeIcon, UserIcon, RefreshIcon, ExternalLinkIcon, LogOutIcon, DownloadIcon, CheckIcon, ModrinthIcon,
+  HeartIcon, CalendarIcon,
 } from '../components/Icons.jsx';
+import Select from '../components/Select.jsx';
+import { formatRelativeDate } from '../api/modrinth.js';
 import './modrinth-page.css';
 
 const TOKEN_KEY = 'winmoding.modrinthToken';
@@ -22,35 +25,84 @@ const formatCount = (n) => {
   if (v >= 1000) return `${(v / 1000).toFixed(1).replace('.0', '')} тыс.`;
   return String(v);
 };
+const pluralRu = (n, one, few, many) => {
+  const mod10 = n % 10;
+  const mod100 = n % 100;
+  if (mod10 === 1 && mod100 !== 11) return one;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)) return few;
+  return many;
+};
+const PROJECT_TYPES = { mod: 'Мод', modpack: 'Сборка', resourcepack: 'Ресурспак', shader: 'Шейдер', plugin: 'Плагин', datapack: 'Датапак', project: 'Проект' };
+const projectTypeLabel = (type) => PROJECT_TYPES[String(type || '').toLowerCase()] || 'Проект';
+const projectTypeId = (type) => (PROJECT_TYPES[String(type || '').toLowerCase()] ? String(type).toLowerCase() : 'project');
+const totalOf = (projects, key) => (projects || []).reduce((sum, p) => sum + Number(p?.[key] || 0), 0);
 const openExternal = (url) => window.api.shell.openExternal(url);
 
 function ProjectList({ projects, loading, error }) {
-  if (loading) return <div className="mr-muted">Загрузка проектов…</div>;
-  if (error) return <div className="mr-error">{error}</div>;
-  if (!projects?.length) return <div className="mr-muted">Опубликованных проектов пока нет.</div>;
-  return (
-    <div className="mr-projects">
-      {projects.slice(0, 8).map((p) => (
-        <button key={p.id || p.slug} type="button" className="mr-project" onClick={() => openExternal(`https://modrinth.com/${p.project_type || 'project'}/${p.slug || p.id}`)} title="Открыть на Modrinth">
-          {p.icon_url
-            ? <img src={p.icon_url} alt="" loading="lazy" />
-            : <span className="mr-project-fallback"><GlobeIcon width={18} height={18} /></span>}
-          <span className="mr-project-main">
-            <span className="mr-project-title">{p.title}</span>
-            <span className="mr-project-meta">
-              {formatCount(p.downloads)} загрузок · {formatCount(p.followers)} подписчиков
+  const [showAll, setShowAll] = useState(false);
+  useEffect(() => { setShowAll(false); }, [projects]);
+  if (loading) {
+    return (
+      <div className="mr-projects" aria-label="Загрузка проектов">
+        {[0, 1, 2].map((i) => (
+          <div className="mr-project-skeleton" key={i}>
+            <span className="mr-sk-icon" />
+            <span className="mr-sk-body">
+              <span className="mr-sk-line" />
+              <span className="mr-sk-line short" />
             </span>
-          </span>
+          </div>
+        ))}
+      </div>
+    );
+  }
+  if (error) return <div className="mr-error">{error}</div>;
+  if (!projects?.length) return <div className="mr-empty">Опубликованных проектов пока нет.</div>;
+  const visible = showAll ? projects : projects.slice(0, 8);
+  return (
+    <>
+      <div className="mr-projects">
+        {visible.map((p) => {
+          const slug = p.slug || p.id;
+          const typeKey = projectTypeId(p.project_type);
+          const href = `https://modrinth.com/${typeKey}/${encodeURIComponent(slug)}`;
+          const summary = p.description || p.summary || '';
+          return (
+            <button key={p.id || p.slug} type="button" className="mr-project" onClick={() => openExternal(href)} title={`Открыть «${p.title || slug}» на Modrinth`}>
+              {p.icon_url
+                ? <img src={p.icon_url} alt="" loading="lazy" onError={(e) => { e.currentTarget.style.visibility = 'hidden'; }} />
+                : <span className="mr-project-fallback"><GlobeIcon width={20} height={20} /></span>}
+              <span className="mr-project-main">
+                <span className="mr-project-top">
+                  <span className="mr-project-title">{p.title || p.name || slug}</span>
+                  <span className={`mr-type-chip ${typeKey}`}>{projectTypeLabel(p.project_type)}</span>
+                </span>
+                {summary && <span className="mr-project-desc">{summary}</span>}
+                <span className="mr-project-meta">
+                  <span title="Загрузки"><DownloadIcon width={12} height={12} /> {formatCount(p.downloads)}</span>
+                  <span title="Подписчики"><HeartIcon width={12} height={12} /> {formatCount(p.followers)}</span>
+                  {p.updated && <span title="Обновлён"><CalendarIcon width={12} height={12} /> {formatRelativeDate(p.updated)}</span>}
+                </span>
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      {projects.length > 8 && (
+        <button type="button" className="btn-text mr-show-all" onClick={() => setShowAll((v) => !v)}>
+          {showAll ? 'Свернуть список' : `Показать все (${projects.length})`}
         </button>
-      ))}
-      {projects.length > 8 && <div className="mr-muted">И ещё {projects.length - 8} проектов на Modrinth.</div>}
-    </div>
+      )}
+    </>
   );
 }
 
 function UserCard({ user, projects, projectsLoading, projectsError, badge, onProjects }) {
   if (!user) return null;
   const role = user.role === 'admin' ? 'Администратор Modrinth' : user.role === 'moderator' ? 'Модератор Modrinth' : 'Участник Modrinth';
+  const list = projects || [];
+  const totalDownloads = totalOf(list, 'downloads');
+  const totalFollowers = totalOf(list, 'followers');
   return (
     <div className="mr-user">
       <div className="mr-user-head">
@@ -72,11 +124,27 @@ function UserCard({ user, projects, projectsLoading, projectsError, badge, onPro
           <ExternalLinkIcon width={14} height={14} /> Профиль
         </button>
       </div>
+      {list.length > 0 && !projectsLoading && (
+        <div className="mr-user-stats">
+          <div>
+            <strong>{list.length}</strong>
+            <span>{pluralRu(list.length, 'проект', 'проекта', 'проектов')}</span>
+          </div>
+          <div>
+            <strong>{formatCount(totalDownloads)}</strong>
+            <span>{pluralRu(totalDownloads, 'загрузка', 'загрузки', 'загрузок')}</span>
+          </div>
+          <div>
+            <strong>{formatCount(totalFollowers)}</strong>
+            <span>{pluralRu(totalFollowers, 'подписчик', 'подписчика', 'подписчиков')}</span>
+          </div>
+        </div>
+      )}
       <div className="mr-user-projects-head">
         <span>Проекты</span>
         {onProjects && (
-          <button type="button" className="btn-text" onClick={onProjects}>
-            <RefreshIcon width={13} height={13} /> Обновить
+          <button type="button" className="btn-text" onClick={onProjects} disabled={projectsLoading}>
+            <RefreshIcon width={13} height={13} /> {projectsLoading ? 'Обновление…' : 'Обновить'}
           </button>
         )}
       </div>
@@ -95,6 +163,7 @@ export default function Modrinth({ instances = [] }) {
   const [launchError, setLaunchError] = useState(null);
   const [meProjects, setMeProjects] = useState([]);
   const [meProjectsLoading, setMeProjectsLoading] = useState(false);
+  const [meProjectsError, setMeProjectsError] = useState(null);
 
   const [query, setQuery] = useState('');
   const [lookupBusy, setLookupBusy] = useState(false);
@@ -139,7 +208,7 @@ export default function Modrinth({ instances = [] }) {
     }
     setMe(res.user);
     setMeProjects([]);
-    loadProjectsFor(res.user, setMeProjects, setMeProjectsLoading, () => {});
+    loadProjectsFor(res.user, setMeProjects, setMeProjectsLoading, setMeProjectsError);
   }
 
   useEffect(() => {
@@ -164,7 +233,7 @@ export default function Modrinth({ instances = [] }) {
     setTokenDraft('');
     setMe(res.user);
     setMeProjects([]);
-    loadProjectsFor(res.user, setMeProjects, setMeProjectsLoading, () => {});
+    loadProjectsFor(res.user, setMeProjects, setMeProjectsLoading, setMeProjectsError);
   }
 
   async function loginOfficial(e) {
@@ -181,12 +250,12 @@ export default function Modrinth({ instances = [] }) {
     setToken(res.token);
     setMe(res.user);
     setMeProjects([]);
-    loadProjectsFor(res.user, setMeProjects, setMeProjectsLoading, () => {});
+    loadProjectsFor(res.user, setMeProjects, setMeProjectsLoading, setMeProjectsError);
   }
 
   function logout() {
     try { localStorage.removeItem(TOKEN_KEY); } catch { /* ignore */ }
-    setToken(''); setMe(null); setMeError(null); setMeProjects([]);
+    setToken(''); setMe(null); setMeError(null); setMeProjects([]); setMeProjectsError(null);
   }
 
   async function lookup(rawName = query) {
@@ -231,7 +300,7 @@ export default function Modrinth({ instances = [] }) {
           </div>
           {me ? (
             <>
-              <UserCard user={me} projects={meProjects} projectsLoading={meProjectsLoading} projectsError={null} badge="Это вы" onProjects={() => loadProjectsFor(me, setMeProjects, setMeProjectsLoading, () => {})} />
+              <UserCard user={me} projects={meProjects} projectsLoading={meProjectsLoading} projectsError={meProjectsError} badge="Это вы" onProjects={() => loadProjectsFor(me, setMeProjects, setMeProjectsLoading, setMeProjectsError)} />
               <div className="mr-actions">
                 <button type="button" className="btn" onClick={logout}><LogOutIcon width={14} height={14} /> Выйти из Modrinth</button>
               </div>
@@ -287,9 +356,13 @@ export default function Modrinth({ instances = [] }) {
             <div className="mr-muted">Сборок пока нет — создайте первую в библиотеке.</div>
           ) : (
             <div className="mr-share-row">
-              <select value={shareId} onChange={(e) => setShareId(e.target.value)} aria-label="Сборка для экспорта">
-                {instances.map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}
-              </select>
+              <Select
+                value={shareId}
+                onChange={setShareId}
+                options={instances.map((i) => ({ value: i.id, label: i.name }))}
+                className="mr-share-select"
+                title="Сборка для экспорта"
+              />
               <button type="button" className="btn btn-primary" onClick={shareBuild} disabled={shareBusy || !shareId}>
                 {shareBusy ? 'Экспорт…' : 'Экспортировать .mrpack'}
               </button>

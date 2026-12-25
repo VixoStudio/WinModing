@@ -75,7 +75,7 @@ export default function AccountFace({ account, size = 40, iconSize = 20, plain =
         src={head.url}
         alt=""
         draggable={false}
-        style={{ width: size, height: size, display: 'block', imageRendering: 'pixelated', objectFit: 'cover', borderRadius: Math.max(3, Math.round(size * 0.14)) }}
+        style={{ width: size, height: size, display: 'block', imageRendering: 'auto', objectFit: 'cover', borderRadius: Math.max(3, Math.round(size * 0.14)) }}
       />
     );
   }
