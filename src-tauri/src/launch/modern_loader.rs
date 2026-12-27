@@ -587,15 +587,22 @@ async fn lock_install(json_path: &Path) -> tokio::sync::OwnedMutexGuard<()> {
 }
 
 /// Java required by documents that predate `javaVersion` (1.17–1.20.4 → 17,
-/// older releases → 8); anything unknown is treated as modern.
+/// 1.20.5+ and unknown/new version schemes → 21, older releases → 8).
 fn legacy_java_major(game_version: &str) -> u32 {
-    match game_version
-        .split('.')
-        .nth(1)
+    let mut parts = game_version.trim().split('.');
+    let major = parts.next().and_then(|part| part.parse::<u32>().ok());
+    let minor = parts.next().and_then(|part| part.parse::<u32>().ok());
+    let patch = parts
+        .next()
         .and_then(|part| part.parse::<u32>().ok())
-    {
+        .unwrap_or(0);
+    if major != Some(1) {
+        return 21;
+    }
+    match minor {
         Some(0..=16) => 8,
-        Some(17..=20) => 17,
+        Some(17..=19) => 17,
+        Some(20) if patch < 5 => 17,
         _ => 21,
     }
 }
@@ -1043,10 +1050,15 @@ mod tests {
         let libs = merged["libraries"].as_array().unwrap();
         assert_eq!(libs.len(), 2, "duplicate coordinates are not repeated");
         let jvm = merged["arguments"]["jvm"].as_array().unwrap();
-        assert_eq!(jvm.len(), 2);
+        assert_eq!(jvm.len(), 3);
+        assert_eq!(
+            jvm[2],
+            Value::String("-DlibraryDirectory=${library_directory}".into())
+        );
         let game = merged["arguments"]["game"].as_array().unwrap();
-        assert_eq!(game.len(), 3);
-        assert_eq!(game[2], Value::String("forgeclient".into()));
+        assert_eq!(game.len(), 4);
+        assert_eq!(game[2], Value::String("--launchTarget".into()));
+        assert_eq!(game[3], Value::String("forgeclient".into()));
     }
 
     #[test]
