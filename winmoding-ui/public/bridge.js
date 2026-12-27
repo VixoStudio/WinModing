@@ -495,7 +495,7 @@ const API_MAP = {
       const v = await invoke('plugin:app|version');
       if (v) return String(v);
     } catch { /* fall through */ }
-    return '0.3.9';
+    return '0.3.10';
   };
   api.app.createShortcut = () => Promise.resolve({ ok: true });
   api.app.onLaunchRequest = () => () => {};

@@ -423,6 +423,7 @@ pub async fn launch_instance(
         resolution,
         &global.screenshot_key,
         &instance.game_version,
+        options_data_version(paths, &instance.game_version),
     );
     let hooks = extra.get("hooks").cloned().unwrap_or(serde_json::json!({}));
     let pre = hooks
@@ -550,8 +551,8 @@ fn version_at_least(game_version: &str, min_major: u32, min_minor: u32, min_patc
 }
 
 /// Value for `key_key.screenshot` in the format the instance's options.txt uses:
-/// modern Minecraft stores named keys (`key.keyboard.f2`), older releases store
-/// GLFW numeric codes (290..=301) or legacy LWJGL2 codes (59..=68, 87, 88).
+/// Minecraft 1.13+ stores named keys (`key.keyboard.f2`), older releases store
+/// legacy LWJGL2 numeric codes (59..=68, 87, 88).
 fn screenshot_binding_value(body: &str, key: &str, game_version: &str) -> String {
     let key = key.trim().to_ascii_uppercase();
     let n: u32 = key
@@ -574,13 +575,11 @@ fn screenshot_binding_value(body: &str, key: &str, game_version: &str) -> String
                         && (value.trim().starts_with("key.")
                             || value.trim().starts_with("key.mouse."))
                 })
-            }) || version_at_least(game_version, 1, 21, 9)
+            }) || version_at_least(game_version, 1, 13, 0)
         }
     };
     if named_format {
         format!("key.keyboard.f{n}")
-    } else if version_at_least(game_version, 1, 13, 0) {
-        (289 + n).to_string()
     } else if n <= 10 {
         (58 + n).to_string()
     } else if n == 11 {
@@ -590,15 +589,62 @@ fn screenshot_binding_value(body: &str, key: &str, game_version: &str) -> String
     }
 }
 
+/// `world_version` (data version) of the client jar, e.g. 4671 for 1.21.11.
+fn parse_world_version(version_json: &str) -> Option<u32> {
+    let value: serde_json::Value = serde_json::from_str(version_json).ok()?;
+    [
+        "world_version",
+        "worldVersion",
+        "data_version",
+        "dataVersion",
+    ]
+    .iter()
+    .find_map(|key| value.get(*key).and_then(|item| item.as_u64()))
+    .and_then(|item| u32::try_from(item).ok())
+}
+
+fn options_data_version(paths: &AppPaths, game_version: &str) -> Option<u32> {
+    use std::io::Read;
+    let jar = paths.version_jar(game_version);
+    let file = std::fs::File::open(&jar).ok()?;
+    let mut archive = zip::ZipArchive::new(file).ok()?;
+    let mut entry = archive.by_name("version.json").ok()?;
+    let mut text = String::new();
+    entry.read_to_string(&mut text).ok()?;
+    parse_world_version(&text)
+}
+
 fn write_mc_options(
     root: &std::path::Path,
     fullscreen: bool,
     resolution: (u32, u32),
     screenshot_key: &str,
     game_version: &str,
+    data_version: Option<u32>,
 ) {
     let path = root.join("options.txt");
     let mut body = std::fs::read_to_string(&path).unwrap_or_default();
+    let supports_versions = version_at_least(game_version, 1, 13, 0);
+    // A fresh instance (or one whose settings came from another profile) has no
+    // `version:` line. Minecraft 1.13+ runs the options DataFixer before reading
+    // any value: without the current `version:` header the game treats the file
+    // as pre-1.13, runs OptionsKeyLwjgl3Fix, which parses modern key names such
+    // as `key.keyboard.f2` as integers -> NumberFormatException -> "Failed to
+    // load options" -> black screen. Write the data version first, like the game.
+    let has_version = |body: &str| {
+        body.lines()
+            .any(|line| line.trim_start().starts_with("version:"))
+    };
+    if supports_versions && !has_version(&body) {
+        if let Some(version) = data_version {
+            let header = format!("version:{version}\n");
+            body = if body.trim().is_empty() {
+                header
+            } else {
+                format!("{header}{body}")
+            };
+        }
+    }
     write_mc_option_line(
         &mut body,
         "fullscreen",
@@ -606,8 +652,13 @@ fn write_mc_options(
     );
     write_mc_option_line(&mut body, "overrideWidth", &resolution.0.to_string());
     write_mc_option_line(&mut body, "overrideHeight", &resolution.1.to_string());
-    let screenshot_value = screenshot_binding_value(&body, screenshot_key, game_version);
-    write_mc_option_line(&mut body, "key_key.screenshot", &screenshot_value);
+    // Never leave a key name in a file without a version header: the old
+    // DataFixer would fail to parse it. The client jar always provides the data
+    // version, this is only a safety net for unusual installs.
+    if has_version(&body) || !supports_versions {
+        let screenshot_value = screenshot_binding_value(&body, screenshot_key, game_version);
+        write_mc_option_line(&mut body, "key_key.screenshot", &screenshot_value);
+    }
     let _ = std::fs::write(path, body);
 }
 
@@ -672,4 +723,129 @@ fn prefer_hidden_java(path: &str) -> String {
         }
     }
     path.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("wm-launch-{tag}-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn fresh_options_file_gets_data_version_header() {
+        let dir = temp_dir("fresh-options");
+        write_mc_options(&dir, false, (854, 480), "F2", "1.21.11", Some(4671));
+        let body = std::fs::read_to_string(dir.join("options.txt")).unwrap();
+        let lines: Vec<&str> = body.lines().collect();
+        assert_eq!(lines.first().copied(), Some("version:4671"), "{body}");
+        assert!(body.contains("fullscreen:false"), "{body}");
+        assert!(body.contains("overrideWidth:854"), "{body}");
+        assert!(body.contains("overrideHeight:480"), "{body}");
+        assert!(
+            body.contains("key_key.screenshot:key.keyboard.f2"),
+            "{body}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stub_options_without_version_is_repaired_before_keybind_is_added() {
+        let dir = temp_dir("stub-options");
+        std::fs::write(dir.join("options.txt"), "lang:en_us\n").unwrap();
+        write_mc_options(&dir, true, (1280, 720), "F5", "1.21.11", Some(4671));
+        let body = std::fs::read_to_string(dir.join("options.txt")).unwrap();
+        let lines: Vec<&str> = body.lines().collect();
+        assert_eq!(lines.first().copied(), Some("version:4671"), "{body}");
+        assert!(body.contains("lang:en_us"), "{body}");
+        assert!(body.contains("fullscreen:true"), "{body}");
+        assert!(
+            body.contains("key_key.screenshot:key.keyboard.f5"),
+            "{body}"
+        );
+        assert_eq!(body.matches("version:").count(), 1, "{body}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn existing_options_keep_their_own_version_and_are_updated_in_place() {
+        let dir = temp_dir("existing-options");
+        std::fs::write(
+            dir.join("options.txt"),
+            "version:4671\nlang:ru_ru\nfullscreen:false\nkey_key.screenshot:key.keyboard.f2\n",
+        )
+        .unwrap();
+        write_mc_options(&dir, false, (1920, 1080), "F9", "1.21.11", Some(9999));
+        let body = std::fs::read_to_string(dir.join("options.txt")).unwrap();
+        assert!(body.contains("version:4671"), "{body}");
+        assert!(!body.contains("version:9999"), "{body}");
+        assert!(body.contains("lang:ru_ru"), "{body}");
+        assert!(body.contains("overrideWidth:1920"), "{body}");
+        assert!(
+            body.contains("key_key.screenshot:key.keyboard.f9"),
+            "{body}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn modern_options_without_known_version_never_get_a_named_keybind() {
+        let dir = temp_dir("no-version-modern");
+        // Simulates a transferred options.txt without `version:` when the jar is unreadable.
+        std::fs::write(dir.join("options.txt"), "lang:en_us\n").unwrap();
+        write_mc_options(&dir, false, (854, 480), "F2", "1.21.11", None);
+        let body = std::fs::read_to_string(dir.join("options.txt")).unwrap();
+        assert!(!body.contains("version:"), "{body}");
+        assert!(!body.contains("key_key.screenshot"), "{body}");
+        assert!(body.contains("fullscreen:false"), "{body}");
+        assert!(body.contains("lang:en_us"), "{body}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn legacy_options_get_numeric_keybind() {
+        let dir = temp_dir("legacy-options");
+        write_mc_options(&dir, false, (854, 480), "F2", "1.12.2", None);
+        let body = std::fs::read_to_string(dir.join("options.txt")).unwrap();
+        assert!(body.contains("key_key.screenshot:60"), "{body}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn legacy_options_never_get_a_version_header() {
+        let dir = temp_dir("legacy-no-header");
+        write_mc_options(&dir, false, (854, 480), "F3", "1.12.2", Some(1343));
+        let body = std::fs::read_to_string(dir.join("options.txt")).unwrap();
+        assert!(!body.contains("version:"), "{body}");
+        assert!(body.contains("key_key.screenshot:61"), "{body}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn old_named_versions_use_named_keybind_when_creating_from_scratch() {
+        let dir = temp_dir("named-options");
+        write_mc_options(&dir, false, (854, 480), "F2", "1.20.1", Some(3465));
+        let body = std::fs::read_to_string(dir.join("options.txt")).unwrap();
+        assert_eq!(body.lines().next(), Some("version:3465"), "{body}");
+        assert!(
+            body.contains("key_key.screenshot:key.keyboard.f2"),
+            "{body}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn parse_world_version_reads_client_version_json() {
+        assert_eq!(
+            parse_world_version(r#"{"id":"1.21.11","world_version":4671}"#),
+            Some(4671)
+        );
+        assert_eq!(parse_world_version(r#"{"worldVersion":3465}"#), Some(3465));
+        assert_eq!(parse_world_version(r#"{"id":"x"}"#), None);
+        assert_eq!(parse_world_version("not json"), None);
+    }
 }

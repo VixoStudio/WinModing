@@ -265,10 +265,10 @@ pub fn ensure_instance_layout(root: &Path) -> Result<(), LauncherError> {
         let dir = root.join(name);
         fs::create_dir_all(&dir).map_err(|err| io_at(&dir, err))?;
     }
-    let options = root.join("options.txt");
-    if !options.exists() {
-        fs::write(&options, "lang:en_us\n").map_err(|err| io_at(&options, err))?;
-    }
+    // Do not create a stub options.txt here: a file without a `version:<dataVersion>`
+    // header makes Minecraft run the ancient options DataFixer, which fails on modern
+    // key names (`key.keyboard.f2`) and leaves the game with a black screen. The game
+    // (or the launcher before launch) writes a complete options.txt instead.
     Ok(())
 }
 
