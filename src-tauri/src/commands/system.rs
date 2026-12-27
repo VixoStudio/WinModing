@@ -954,11 +954,19 @@ pub struct InstanceOverview {
     pub section_id: Option<String>,
 }
 
-type IconCache = Mutex<HashMap<PathBuf, (i64, u64, Option<String>)>>;
+type IconCache = Mutex<HashMap<PathBuf, (u128, u64, Option<String>)>>;
 
 fn icon_cache() -> &'static IconCache {
     static CACHE: OnceLock<IconCache> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Drop a cached icon so the next read serves freshly written bytes
+/// (replacing an icon with a file of the same size must never show the old one).
+pub(crate) fn invalidate_icon_cache(path: &Path) {
+    if let Ok(mut cache) = icon_cache().lock() {
+        cache.remove(path);
+    }
 }
 
 /// Icons are needed on every library refresh; the data URL is kept while the
@@ -972,7 +980,7 @@ fn cached_icon(path: &Path) -> Option<String> {
         .modified()
         .ok()
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|duration| duration.as_secs() as i64)
+        .map(|duration| duration.as_nanos())
         .unwrap_or(0);
     if let Some((at, len, url)) = icon_cache()
         .lock()
@@ -1173,7 +1181,7 @@ pub fn read_image_data_url(path: String) -> Result<String, LauncherError> {
     if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif") {
         return Err(LauncherError::Message("unsupported image type".into()));
     }
-    crate::content::file_data_url(&path)
+    crate::content::read_image_file_data_url(&path)
         .ok_or_else(|| LauncherError::Message("could not read image".into()))
 }
 

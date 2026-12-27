@@ -23,6 +23,34 @@ const DEFAULT_INSTANCE_ICONS: &[&[u8]] = &[
 
 const MAX_ICON_BYTES: u64 = 8 * 1024 * 1024;
 
+/// Real image type from the file signature, falling back to the extension for
+/// unknown data. Keeps mislabelled files (e.g. JPEG bytes saved as icon.png)
+/// renderable instead of handing the browser a broken `data:image/png` URL.
+pub fn image_mime(bytes: &[u8], path: &Path) -> &'static str {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        "image/png"
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "image/jpeg"
+    } else if bytes.starts_with(b"GIF8") {
+        "image/gif"
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else {
+        match path
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or("png")
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "jpg" | "jpeg" => "image/jpeg",
+            "gif" => "image/gif",
+            "webp" => "image/webp",
+            _ => "image/png",
+        }
+    }
+}
+
 pub fn file_data_url(path: &Path) -> Option<String> {
     let meta = std::fs::metadata(path).ok()?;
     if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_ICON_BYTES {
@@ -32,18 +60,27 @@ pub fn file_data_url(path: &Path) -> Option<String> {
     if bytes.is_empty() {
         return None;
     }
-    let mime = match path
-        .extension()
-        .and_then(|value| value.to_str())
-        .unwrap_or("png")
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        _ => "image/png",
-    };
+    let mime = image_mime(&bytes, path);
+    Some(format!(
+        "data:{mime};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    ))
+}
+
+/// Read a user-picked picture for the icon editors. The UI promises up to 25 MB
+/// (and then bakes a 256x256 PNG in the browser), so this path must not share
+/// the small 8 MB cap used for already-saved instance icons.
+pub fn read_image_file_data_url(path: &Path) -> Option<String> {
+    const MAX_PICKED_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_PICKED_IMAGE_BYTES {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.is_empty() {
+        return None;
+    }
+    let mime = image_mime(&bytes, path);
     Some(format!(
         "data:{mime};base64,{}",
         base64::engine::general_purpose::STANDARD.encode(bytes)
@@ -386,6 +423,55 @@ mod tests {
             .and_then(|v| v.as_str())
             .unwrap()
             .starts_with("data:image/png;base64,"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn image_mime_sniffs_bytes_of_mislabelled_icon() {
+        let path = Path::new("icon.png");
+        assert_eq!(image_mime(DEFAULT_INSTANCE_ICONS[0], path), "image/png");
+        assert_eq!(
+            image_mime(&[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10], path),
+            "image/jpeg"
+        );
+        assert_eq!(image_mime(b"GIF89a....", path), "image/gif");
+        assert_eq!(
+            image_mime(b"RIFF\x10\x00\x00\x00WEBPVP8 ", path),
+            "image/webp"
+        );
+        // Unknown bytes keep the extension-based MIME.
+        assert_eq!(
+            image_mime(b"not-an-image", Path::new("photo.jpg")),
+            "image/jpeg"
+        );
+        assert_eq!(
+            image_mime(b"not-an-image", Path::new("icon.png")),
+            "image/png"
+        );
+    }
+
+    #[test]
+    fn file_data_url_uses_real_mime_for_jpeg_saved_as_png() {
+        let root = std::env::temp_dir().join(format!("wm-icon-mime-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let file = root.join("icon.png");
+        fs::write(&file, [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46]).unwrap();
+        let url = file_data_url(&file).unwrap();
+        assert!(url.starts_with("data:image/jpeg;base64,"), "{url}");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn read_image_file_data_url_accepts_large_picked_picture() {
+        let root = std::env::temp_dir().join(format!("wm-icon-big-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let file = root.join("photo.png");
+        let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        bytes.resize(9 * 1024 * 1024, 0);
+        fs::write(&file, &bytes).unwrap();
+        assert!(file_data_url(&file).is_none(), "serving cap stays at 8 MB");
+        let url = read_image_file_data_url(&file).expect("picked image above 8 MB must still load");
+        assert!(url.starts_with("data:image/png;base64,"));
         let _ = fs::remove_dir_all(root);
     }
 }

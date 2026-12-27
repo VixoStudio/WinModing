@@ -161,7 +161,14 @@ pub fn slug_id(name: &str) -> String {
     }
     let slug = slug.trim_matches('-');
     let suffix = &uuid::Uuid::new_v4().simple().to_string()[..6];
-    let base = if slug.is_empty() { "instance" } else { slug };
+    // Instance ids are capped at 64 chars: leave room for "-" + the 6-char suffix.
+    let base: String = if slug.is_empty() {
+        "instance".into()
+    } else {
+        slug.chars().take(57).collect()
+    };
+    let base = base.trim_matches('-');
+    let base = if base.is_empty() { "instance" } else { base };
     format!("{base}-{suffix}")
 }
 
@@ -211,7 +218,7 @@ pub async fn list_instances(
 
 fn build_instance_record(request: &CreateInstanceRequest) -> Result<InstanceRecord, LauncherError> {
     let name = request.name.trim();
-    if name.is_empty() || name.len() > 64 {
+    if name.is_empty() || name.chars().count() > 64 {
         return Err(LauncherError::Instance {
             id: "new".into(),
             reason: "name must be 1-64 characters".into(),
@@ -285,6 +292,7 @@ fn remember_icon_path(dir: &std::path::Path, dest: &std::path::Path) {
         );
     }
     let _ = crate::content::write_options(dir, &extra);
+    system::invalidate_icon_cache(dest);
 }
 
 /// Apply instance icon from a local path, data URL, or trusted https CDN URL
@@ -1333,16 +1341,19 @@ pub async fn update_instance(
         }
     }
     if let Some(icon) = patch.icon_path {
+        let cached = root.join("icon.png");
         if icon.trim().is_empty() {
             map.remove("iconPath");
             map.remove("iconDataUrl");
-            let _ = std::fs::remove_file(root.join("icon.png"));
+            let _ = std::fs::remove_file(&cached);
+            system::invalidate_icon_cache(&cached);
         } else {
             let dest = root.join("icon.png");
             let src = std::path::Path::new(&icon);
             if src != dest.as_path() && src.is_file() {
                 let _ = std::fs::copy(src, &dest);
             }
+            system::invalidate_icon_cache(&dest);
             let stored = if dest.is_file() {
                 dest
             } else {
@@ -1561,6 +1572,7 @@ pub fn save_instance_icon_png(
         root.join("icon.png")
     };
     std::fs::write(&dest, bytes).map_err(|err| crate::error::io_at(&dest, err))?;
+    system::invalidate_icon_cache(&dest);
     Ok(dest.display().to_string())
 }
 
@@ -1680,6 +1692,45 @@ mod tests {
         let id = slug_id("***");
         assert!(id.starts_with("instance-"));
         assert!(instance_id_is_safe(&id), "{id}");
+    }
+
+    #[test]
+    fn slug_id_stays_within_64_chars_for_long_names() {
+        let long = "Very long modpack name that goes past sixty four characters easily";
+        let id = slug_id(long);
+        assert!(id.len() <= 64, "{} chars: {id}", id.len());
+        assert!(instance_id_is_safe(&id), "{id}");
+    }
+
+    #[test]
+    fn create_request_accepts_long_cyrillic_names() {
+        let request = CreateInstanceRequest {
+            name: "Моя большая сборка для выживания с друзьями и модами".into(),
+            game_version: "1.21.11".into(),
+            loader: "fabric".into(),
+            loader_version: Some("0.19.1".into()),
+            java_major: None,
+            skip_install: true,
+            auto_optimize: false,
+            icon_path: None,
+        };
+        let record = build_instance_record(&request).expect("cyrillic name must be accepted");
+        assert!(instance_id_is_safe(&record.id), "{}", record.id);
+    }
+
+    #[test]
+    fn create_request_rejects_empty_name() {
+        let request = CreateInstanceRequest {
+            name: "   ".into(),
+            game_version: "1.21.11".into(),
+            loader: "vanilla".into(),
+            loader_version: None,
+            java_major: None,
+            skip_install: true,
+            auto_optimize: false,
+            icon_path: None,
+        };
+        assert!(build_instance_record(&request).is_err());
     }
 
     #[test]

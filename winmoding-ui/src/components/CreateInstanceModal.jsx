@@ -9,6 +9,8 @@ import './settings-transfer.css';
 
 export default function CreateInstanceModal({ onClose, onCreated }) {
   const [manifest, setManifest] = useState(null);
+  const [manifestError, setManifestError] = useState(null);
+  const [manifestTick, setManifestTick] = useState(0);
   const [showSnapshots, setShowSnapshots] = useState(false);
   const [name, setName] = useState('');
   const [mcVersion, setMcVersion] = useState('');
@@ -68,11 +70,17 @@ export default function CreateInstanceModal({ onClose, onCreated }) {
   }, [busy, onClose]);
 
   useEffect(() => {
+    let alive = true;
+    setManifestError(null);
     window.api.mc.versionManifest().then((m) => {
+      if (!alive) return;
       setManifest(m);
       setMcVersion(m.latest.release);
-    }).catch((e) => setError(e.message));
-  }, []);
+    }).catch((e) => {
+      if (alive) setManifestError(String(e?.message || e || 'Не удалось загрузить список версий'));
+    });
+    return () => { alive = false; };
+  }, [manifestTick]);
 
   const versionList = useMemo(() => {
     if (!manifest) return [];
@@ -137,6 +145,7 @@ export default function CreateInstanceModal({ onClose, onCreated }) {
   async function handleCreate() {
     setError(null);
     if (!name.trim()) { setError('Придумайте название сборки'); return; }
+    if (name.trim().length > 64) { setError('Название — не больше 64 символов'); return; }
     if (!isHorizon && !mcVersion) { setError('Выберите версию Minecraft'); return; }
     if (needsLoaderVersion && !loaderVersion) { setError('Выберите версию загрузчика'); return; }
     setBusy(true);
@@ -146,7 +155,9 @@ export default function CreateInstanceModal({ onClose, onCreated }) {
         ? { loader: 'horizon' }
         : { mcVersion, loader, loaderVersion: loader === 'vanilla' ? null : loaderVersion };
       let iconToken = draftIcon?.token || null;
-      if (!iconToken) iconToken = await bakeIconPng(iconConfig);
+      if (!iconToken) {
+        try { iconToken = await bakeIconPng(iconConfig); } catch { iconToken = null; }
+      }
       const instance = await window.api.instances.create({
         name: name.trim(),
         ...game,
@@ -204,7 +215,7 @@ export default function CreateInstanceModal({ onClose, onCreated }) {
         <div className="create-icon-hero" role="group" aria-label="Иконка сборки">
           <IconFilePicker icon={draftIcon?.icon || generatedIcon} onClick={pickIcon} disabled={busy || iconBusy} />
           <div className="create-icon-title">Иконка сборки</div>
-          <div className="create-icon-sub">Сгенерируйте из фона и символа или выберите свой файл</div>
+          <div className="create-icon-sub">Нажмите на иконку, чтобы выбрать свой файл, или сгенерируйте её из фона и символа</div>
           <IconBuilder
             value={iconConfig}
             onChange={changeIconConfig}
@@ -218,7 +229,7 @@ export default function CreateInstanceModal({ onClose, onCreated }) {
 
         <div className="field">
           <label>Название</label>
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Моя сборка" autoFocus />
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Моя сборка" maxLength={64} autoFocus />
         </div>
 
         <div className="field">
@@ -259,8 +270,15 @@ export default function CreateInstanceModal({ onClose, onCreated }) {
               value={mcVersion}
               onChange={setMcVersion}
               disabled={!manifest}
+              placeholder={manifestError ? 'Список не загрузился' : 'Загрузка списка версий…'}
               options={versionList.map((v) => ({ value: v.id, label: v.id, hint: v.type !== 'release' ? v.type : '' }))}
             />
+            {manifestError && (
+              <div className="error-text" style={{ marginTop: 8 }}>
+                Не удалось загрузить список версий Minecraft.{' '}
+                <button type="button" className="btn-text" onClick={() => setManifestTick((v) => v + 1)}>Повторить</button>
+              </div>
+            )}
           </div>
         )}
 

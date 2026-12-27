@@ -19,7 +19,7 @@ mod modpack;
 mod optimize;
 mod paths;
 pub use icons::attach_icon_data;
-pub use icons::{assign_random_icon, file_data_url};
+pub use icons::{assign_random_icon, file_data_url, read_image_file_data_url};
 pub(crate) use modpack::{
     export_profile_mrpack, install_modpack_catalog, install_modpack_file,
     list_pack_export_candidates,

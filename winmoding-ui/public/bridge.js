@@ -392,6 +392,29 @@ const API_MAP = {
     for (let j = 0; j < raw.length; j++) out[j] = raw.charCodeAt(j);
     return out;
   };
+  const friendlyIconError = (e) => {
+    const raw = String((e && e.message) || e || '');
+    if (/could not read image|unsupported image type|No such file/i.test(raw)) {
+      return 'Не удалось прочитать картинку: подойдёт PNG, JPG, WebP или GIF до 25 МБ.';
+    }
+    return raw || 'Не удалось обработать картинку.';
+  };
+  // Native picker owned by the app window (plugin dialog): unlike a free-standing rfd dialog it never opens behind the launcher.
+  // Falls back to the built-in pick_path command if the dialog plugin is unavailable for any reason.
+  const pickPath = async (opts = {}) => {
+    const directory = !!opts.directory;
+    const multiple = !!opts.multiple;
+    const filters = Array.isArray(opts.filters) ? opts.filters.filter(Boolean) : [];
+    try {
+      const options = { directory, multiple };
+      if (filters.length) options.filters = [{ name: 'Файлы', extensions: filters }];
+      const picked = await invoke('plugin:dialog|open', { options });
+      if (picked === null || picked === undefined || picked === '' || (Array.isArray(picked) && picked.length === 0)) return null;
+      return picked;
+    } catch {
+      return invoke('pick_path', { directory, multiple, filters });
+    }
+  };
   const dataUrlFrom = async (fullPath) => {
     if (!fullPath) return null;
     try {
@@ -472,7 +495,7 @@ const API_MAP = {
       const v = await invoke('plugin:app|version');
       if (v) return String(v);
     } catch { /* fall through */ }
-    return '0.3.7';
+    return '0.3.9';
   };
   api.app.createShortcut = () => Promise.resolve({ ok: true });
   api.app.onLaunchRequest = () => () => {};
@@ -1022,16 +1045,23 @@ const API_MAP = {
   api.folders.iconPresets = galleryPresets;
   const pickDraftIcon = async () => {
     try {
-      const picked = await invoke('pick_path', { directory: false, multiple: false, filters: ['png', 'jpg', 'jpeg', 'webp', 'gif'] });
+      const picked = await pickPath({ directory: false, multiple: false, filters: ['png', 'jpg', 'jpeg', 'webp', 'gif'] });
       if (!picked) return { ok: false, canceled: true };
       const path = Array.isArray(picked) ? picked[0] : picked;
       const dataUrl = await invoke('read_image_data_url', { path: String(path) });
-      return { ok: true, icon: dataUrl, token: dataUrl };
-    } catch (e) { return { ok: false, error: e?.message || String(e) }; }
+      // icon.png is always served as image/png, so normalise the picked file (JPEG/WebP/GIF, huge photo) into a small square PNG right away.
+      const icon = await asPngDataUrl(dataUrl);
+      return { ok: true, icon, token: icon };
+    } catch (e) { return { ok: false, error: friendlyIconError(e) }; }
   };
   api.instances.pickDraftIcon = pickDraftIcon;
   api.folders.pickDraftIcon = pickDraftIcon;
   api.instances.create = async (req) => {
+    let iconPath = null;
+    const token = req?.iconToken;
+    if (typeof token === 'string' && token.startsWith('data:image')) {
+      iconPath = await asPngDataUrl(token);
+    }
     const record = await invoke('create_instance', {
       request: {
         name: String(req?.name || 'New instance'),
@@ -1039,7 +1069,7 @@ const API_MAP = {
         loader: String(req?.loader || 'vanilla'),
         loaderVersion: req?.loaderVersion || null,
         skipInstall: true,
-        iconPath: req?.iconToken && String(req.iconToken).startsWith('data:image') ? String(req.iconToken) : null,
+        iconPath,
       },
     });
     const rows = (await invoke('wm_overview')) || [];
@@ -1216,7 +1246,7 @@ const API_MAP = {
   };
   api.folders.setIcon = async (id) => {
     try {
-      const picked = await invoke('pick_path', { directory: false, multiple: false, filters: ['png', 'jpg', 'jpeg', 'webp', 'gif'] });
+      const picked = await pickPath({ directory: false, multiple: false, filters: ['png', 'jpg', 'jpeg', 'webp', 'gif'] });
       if (!picked) return { ok: false, canceled: true };
       const path = Array.isArray(picked) ? picked[0] : picked;
       const icon = await invoke('read_image_data_url', { path: String(path) });
@@ -1265,7 +1295,7 @@ const API_MAP = {
   };
   api.instances.pickPack = async () => {
     try {
-      const picked = await invoke('pick_path', { directory: false, multiple: false, filters: ['mrpack', 'zip'] });
+      const picked = await pickPath({ directory: false, multiple: false, filters: ['mrpack', 'zip'] });
       if (!picked) return { ok: false, canceled: true };
       const filePath = Array.isArray(picked) ? picked[0] : picked;
       return { ok: true, filePath: String(filePath), title: String(filePath).split(/[\\/]/).pop().replace(/\.(mrpack|zip)$/i, '') };
@@ -1302,13 +1332,13 @@ const API_MAP = {
   };
   api.instances.setIcon = async (id) => {
     try {
-      const picked = await invoke('pick_path', { directory: false, multiple: false, filters: ['png', 'jpg', 'jpeg', 'webp', 'gif'] });
+      const picked = await pickPath({ directory: false, multiple: false, filters: ['png', 'jpg', 'jpeg', 'webp', 'gif'] });
       if (!picked) return { ok: false, canceled: true };
       const path = Array.isArray(picked) ? picked[0] : picked;
       const dataUrl = await invoke('read_image_data_url', { path: String(path) });
       await invoke('save_instance_icon_png', { id: String(id), dataUrl: await asPngDataUrl(dataUrl) });
       return { ok: true, instance: await mappedInstance(String(id))() };
-    } catch (e) { return { ok: false, error: e?.message || String(e) }; }
+    } catch (e) { return { ok: false, error: friendlyIconError(e) }; }
   };
   api.instances.setIconPreset = async (id, backgroundId) => {
     try {
@@ -1913,7 +1943,7 @@ const API_MAP = {
   };
   api.instances.export = async (id) => {
     try {
-      const picked = await invoke('pick_path', { directory: true, multiple: false });
+      const picked = await pickPath({ directory: true, multiple: false });
       if (!picked) return { ok: false, canceled: true };
       const sep = String.fromCharCode(92);
       let dir = String(Array.isArray(picked) ? picked[0] : picked);
@@ -2074,7 +2104,7 @@ const API_MAP = {
   };
   api.appearance.pickBackground = async () => {
     try {
-      const picked = await invoke('pick_path', { directory: false, multiple: false, filters: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'] });
+      const picked = await pickPath({ directory: false, multiple: false, filters: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'] });
       if (!picked) return { ok: false, canceled: true };
       const path = Array.isArray(picked) ? picked[0] : picked;
       const extMatch = /\.(png|jpe?g|webp|gif|bmp)$/i.exec(String(path));
@@ -2117,7 +2147,7 @@ const API_MAP = {
   };
   api.appearance.pickSceneBackground = async () => {
     try {
-      const picked = await invoke('pick_path', { directory: false, multiple: false, filters: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'] });
+      const picked = await pickPath({ directory: false, multiple: false, filters: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'] });
       if (!picked) return { ok: false, canceled: true };
       const path = Array.isArray(picked) ? picked[0] : picked;
       const extMatch = /\.(png|jpe?g|webp|gif|bmp)$/i.exec(String(path));
@@ -2363,7 +2393,7 @@ const API_MAP = {
   // Выбор файлов через проводник и копирование в папку сборки (Rust wm_copy_files).
   api.files.addFiles = async (instanceId, relPath = '') => {
     try {
-      const picked = await invoke('pick_path', { directory: false, multiple: true, filters: [] });
+      const picked = await pickPath({ directory: false, multiple: true, filters: [] });
       const paths = (Array.isArray(picked) ? picked : (picked ? [picked] : [])).filter(Boolean).map(String);
       if (!paths.length) return { ok: true, added: [] };
       const destDir = await fullRel(instanceId, relPath);
@@ -2402,7 +2432,7 @@ const API_MAP = {
   api.content.addFiles = async (instanceId, kind) => {
     try {
       const folder = kind === 'shader' ? 'shaderpacks' : (kind === 'resourcepack' ? 'resourcepacks' : 'mods');
-      const picked = await invoke('pick_path', { directory: false, multiple: true, filters: [] });
+      const picked = await pickPath({ directory: false, multiple: true, filters: [] });
       const paths = (Array.isArray(picked) ? picked : (picked ? [picked] : [])).filter(Boolean).map(String);
       if (!paths.length) return { ok: true, added: [] };
       const posix = stripTrail(String(await instRoot(instanceId)).split(BS).join('/'));
@@ -2460,7 +2490,7 @@ const API_MAP = {
   };
   api.importers.addFolder = async () => {
     try {
-      const picked = await invoke('pick_path', { directory: true, multiple: false, filters: [] });
+      const picked = await pickPath({ directory: true, multiple: false, filters: [] });
       if (!picked) return { ok: false, canceled: true };
       const path = Array.isArray(picked) ? picked[0] : picked;
       const scan = await invoke('import_detect_folder', { path: String(path) });
@@ -2518,7 +2548,7 @@ const API_MAP = {
   };
   api.screenshots.saveMany = async (items) => {
     try {
-      const picked = await invoke('pick_path', { directory: true, multiple: false, filters: [] });
+      const picked = await pickPath({ directory: true, multiple: false, filters: [] });
       if (!picked) return { ok: false, canceled: true };
       const dest = Array.isArray(picked) ? picked[0] : picked;
       const paths = [];
@@ -2854,7 +2884,7 @@ const API_MAP = {
   api.java = api.java || {};
   api.java.browse = async () => {
     try {
-      const picked = await invoke('pick_path', { directory: false, multiple: false, filters: ['exe'] });
+      const picked = await pickPath({ directory: false, multiple: false, filters: ['exe'] });
       if (!picked) return { ok: false, canceled: true };
       return { ok: true, path: String(Array.isArray(picked) ? picked[0] : picked) };
     } catch (e) { return { ok: false, error: errText(e) }; }
