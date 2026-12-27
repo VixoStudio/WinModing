@@ -1,0 +1,70 @@
+/* Окно «Перенос настроек игры» (components/SettingsTransferModal.jsx). */
+.st-dialog {
+  width: min(640px, 94vw);
+  max-height: 92vh;
+  overflow-y: auto;
+  padding: 20px 22px 18px;
+}
+.st-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.st-head h2 { margin: 0 0 6px; font-family: var(--font-display, inherit); font-size: 21px; font-weight: 800; color: var(--text); }
+.st-sub { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--text-dim); }
+.st-sub code, .st-meta code, .st-note code {
+  padding: 1px 5px; border-radius: 5px; background: rgba(var(--shade-rgb, 10, 25, 18), 0.3);
+  border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.16)); font-family: ui-monospace, Consolas, monospace; font-size: 11px;
+}
+.st-card {
+  padding: 12px 14px; border-radius: 14px; margin-bottom: 12px;
+  border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.16));
+  background: rgba(var(--shade-rgb, 10, 25, 18), 0.2);
+}
+.st-card-title {
+  margin-bottom: 6px; font-size: 11px; font-weight: 800; letter-spacing: 0.06em;
+  text-transform: uppercase; color: var(--text-faint, #94b3a3);
+}
+.st-name { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; font-size: 15.5px; font-weight: 800; color: var(--text); }
+.st-badge {
+  padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 700; color: var(--text-dim, #b9d6c6);
+  background: rgba(var(--ink-rgb, 235, 250, 242), 0.07); border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.16));
+}
+.st-meta { font-size: 12.5px; line-height: 1.5; color: var(--text-dim, #b9d6c6); }
+.st-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.st-chip {
+  display: inline-flex; align-items: baseline; gap: 4px; padding: 4px 9px; border-radius: 999px;
+  font-size: 11.5px; font-weight: 600; color: var(--text-dim, #b9d6c6);
+  background: rgba(var(--ink-rgb, 235, 250, 242), 0.06); border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.16));
+}
+.st-chip b { font-weight: 800; color: var(--text, #effbf4); }
+.st-field { margin-bottom: 10px; }
+.st-field > label { display: block; margin-bottom: 6px; font-size: 12.5px; font-weight: 700; color: var(--text, #effbf4); }
+.st-select {
+  width: 100%; padding: 9px 12px; border-radius: 11px; font-family: inherit; font-size: 13px; color: var(--text, #effbf4);
+  background: rgba(var(--shade-rgb, 10, 25, 18), 0.35); border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.18));
+  outline: none; cursor: pointer;
+}
+.st-select:focus { border-color: var(--accent-light, #a6f2c9); box-shadow: 0 0 0 3px rgba(var(--accent-rgb, 94, 208, 146), 0.18); }
+.st-select option { background: var(--select-panel, #0c1f18); color: var(--text, #effbf4); }
+.st-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.st-actions .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.st-section { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--glass-border, rgba(255, 255, 255, 0.16)); }
+.st-result {
+  margin-top: 12px; padding: 10px 12px; border-radius: 11px; font-size: 12.5px; line-height: 1.5; word-break: break-word;
+  color: var(--text, #effbf4); background: rgba(94, 208, 146, 0.13); border: 1px solid rgba(94, 208, 146, 0.42);
+}
+.st-result.is-error { background: rgba(229, 72, 77, 0.12); border-color: rgba(229, 72, 77, 0.45); }
+.st-note { margin-top: 12px; font-size: 11.5px; line-height: 1.55; color: var(--text-faint, #94b3a3); }
+.st-dialog .modal-actions { margin-top: 14px; justify-content: flex-end; }
+
+/* Блок «Что установить сразу» в окне создания сборки */
+.create-preinstall { gap: 8px; }
+.create-opt {
+  display: flex; align-items: flex-start; gap: 10px; padding: 9px 11px; border-radius: 12px; cursor: pointer;
+  border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.16));
+  background: rgba(var(--shade-rgb, 10, 25, 18), 0.18);
+  transition: border-color .15s, background .15s;
+}
+.create-opt.on { border-color: rgba(var(--accent-rgb, 94, 208, 146), 0.45); background: rgba(var(--accent-rgb, 94, 208, 146), 0.1); }
+.create-opt.disabled { opacity: 0.55; cursor: default; }
+.create-opt input { margin-top: 2px; flex: none; }
+.create-opt > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.create-opt b { font-size: 13px; font-weight: 700; color: var(--text, #effbf4); }
+.create-opt i { font-style: normal; font-size: 11.5px; line-height: 1.4; color: var(--text-dim, #b9d6c6); }

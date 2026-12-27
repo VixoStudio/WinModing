@@ -91,12 +91,14 @@ fn scan_java_candidates() -> Result<Vec<JavaRuntime>, LauncherError> {
     // Launcher-managed Adoptium runtimes (%LOCALDATA%/WinModing/runtime/java-*).
     if let Ok(managed_root) = crate::paths::AppPaths::resolve() {
         let runtime_root = managed_root.runtime.clone();
-        if let Ok(entries) = std::fs::read_dir(&runtime_root) {            for entry in entries.flatten() {
+        if let Ok(entries) = std::fs::read_dir(&runtime_root) {
+            for entry in entries.flatten() {
                 let path = entry.path();
-                if !path.is_dir() || !path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with("java-"))
+                if !path.is_dir()
+                    || !path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("java-"))
                 {
                     continue;
                 }
@@ -306,7 +308,9 @@ fn probe_java(path: &Path, source: &str) -> Option<JavaRuntime> {
 fn version_from_release(binary: &Path) -> Option<String> {
     let release = binary.parent()?.parent()?.join("release");
     let text = std::fs::read_to_string(release).ok()?;
-    let line = text.lines().find(|line| line.starts_with("JAVA_VERSION="))?;
+    let line = text
+        .lines()
+        .find(|line| line.starts_with("JAVA_VERSION="))?;
     let quoted = line.split_once('=')?.1.trim();
     if quoted.len() < 3 || !quoted.starts_with('"') || !quoted.ends_with('"') {
         return None;

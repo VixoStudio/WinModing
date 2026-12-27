@@ -175,6 +175,17 @@ a { color: var(--accent-light); }
 
 .titlebar-left { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .titlebar-left .nav-btn { flex: none; }
+.titlebar-page-close {
+  flex: none; margin-left: 8px; display: inline-flex; align-items: center; gap: 5px;
+  height: 30px; padding: 0 11px 0 9px; border-radius: 999px;
+  border: 1px solid var(--glass-border); background: rgba(var(--ink-rgb), 0.07); color: var(--text);
+  font: inherit; font-size: 12px; font-weight: 700; white-space: nowrap; cursor: pointer;
+  -webkit-app-region: no-drag;
+  transition: background .15s, border-color .15s, color .15s, transform .15s;
+}
+.titlebar-page-close svg { flex: none; }
+.titlebar-page-close:hover { background: #e5484d; border-color: #e5484d; color: #ffffff; }
+.titlebar-page-close:active { transform: scale(0.96); }
 
 .nav-btn {
   -webkit-app-region: no-drag;
@@ -1917,6 +1928,16 @@ select option { background: var(--select-panel); color: var(--text); }
 .shots-card-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
 /* A still placeholder: an endless shimmer on hundreds of not-yet-loaded cards repainted the page every frame. */
 .shots-card-loading { width: 100%; height: 100%; background: rgba(var(--ink-rgb), 0.05); }
+.shots-card-video-empty {
+  width: 100%; height: 100%; display: flex; align-items: center; justify-content: center;
+  background: rgba(var(--shade-rgb), 0.55); color: var(--text-faint);
+}
+.shots-card-kind {
+  position: absolute; left: 8px; bottom: 8px; z-index: 2;
+  display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 999px;
+  background: rgba(10,4,6,0.78); color: #fff; font-size: 11px; font-weight: 700; pointer-events: none;
+}
+.shots-card:hover .shots-card-kind { opacity: 0; }
 .shots-card-instance { font-size: 13px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .shots-card-date { font-size: 11.5px; color: var(--text-faint); }
 
@@ -1970,6 +1991,8 @@ select option { background: var(--select-panel); color: var(--text); }
 }
 .lightbox-image-wrap { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; background: rgba(var(--shade-rgb),0.35); }
 .lightbox-image-wrap img { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
+.lightbox-image-wrap.is-video { background: #050203; }
+.lightbox-video { width: 100%; height: 100%; max-width: 100%; max-height: 100%; object-fit: contain; display: block; background: #000; }
 .lightbox-toolbar {
   display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 20px;
   border-top: 1px solid var(--glass-border);
@@ -2409,6 +2432,8 @@ html[data-style="liquid"] .sel-pop {
 html[data-style="liquid"] .cmdk-box { background: color-mix(in srgb, var(--select-panel) 86%, transparent); -webkit-backdrop-filter: blur(calc(24px * var(--blur-k))) saturate(1.4); backdrop-filter: blur(calc(24px * var(--blur-k))) saturate(1.4); }
 .cmdk-input-row { display: flex; align-items: center; gap: 10px; padding: 14px 18px; border-bottom: 1px solid var(--glass-border); color: var(--text-faint); flex-shrink: 0; }
 .cmdk-input-row input { flex: 1; background: none; border: none; outline: none; color: var(--text); font-size: 16px; font-family: inherit; }
+.cmdk-close { flex: none; width: 30px; height: 30px; padding: 0; border-radius: 50%; display: grid; place-items: center; cursor: pointer; border: 1px solid var(--glass-border); background: transparent; color: var(--text-dim); transition: background .15s, color .15s, border-color .15s, transform .2s; }
+.cmdk-close:hover { background: #e5484d; border-color: #e5484d; color: #fff; transform: rotate(90deg) scale(1.06); }
 .cmdk-list { overflow-y: auto; padding: 6px; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 /* A steady height, so the mascot has a place of its own and the box doesn't jump while you type. */
 .cmdk-box { height: min(640px, 72vh); max-height: 72vh; }
@@ -2667,9 +2692,10 @@ html[data-style] .select-chip .sel-btn,
 html[data-style] .window-controls button:hover { background: rgba(var(--ink-rgb), 0.12); color: var(--text); }
 html[data-style] .window-controls button.close-btn:hover { background: #e5484d !important; color: #fff !important; }
 
-/* WinModing: Project Finder — full-height page without a tiny inner scroll box. */
+/* WinModing: Project Finder — full-height page without a tiny inner scroll box.
+   overflow: hidden (не visible) обрезает строки по скруглённым углам списка. */
 .fp-page { height: auto; min-height: 0; }
-.fp-list { flex: none; overflow: visible; }
+.fp-list { flex: none; overflow: hidden; }
 .fp-row { padding: 18px 20px; }
 .fp-row-desc { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.45; }
 .fp-sidebar { width: 220px; }
@@ -2700,6 +2726,19 @@ html[data-style] .window-controls button.close-btn:hover { background: #e5484d !
   transform: scale(1.1);
 }
 .window-controls button.close-btn:hover svg { transform: rotate(90deg) scale(1.1); }
+
+/* Быстрый доступ к аккаунтам и настройкам в титлбаре «Игрового»/«Лаунчера» на внутренних страницах. */
+.titlebar-quicknav { display: inline-flex; align-items: center; gap: 6px; margin-right: 2px; }
+.titlebar-quick-btn {
+  width: 34px; height: 34px; padding: 0; border-radius: 50%; flex: none;
+  display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+  border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.18));
+  background: rgba(var(--ink-rgb, 235, 250, 242), 0.08); color: var(--text, #effbf4);
+  transition: background .15s, border-color .15s, transform .15s;
+}
+.titlebar-quick-btn:hover { background: rgba(var(--ink-rgb, 235, 250, 242), 0.16); border-color: var(--glass-border-strong, rgba(255, 255, 255, 0.34)); transform: translateY(-1px); }
+.titlebar-quick-account { overflow: hidden; }
+.titlebar-quick-account img, .titlebar-quick-account canvas { width: 24px !important; height: 24px !important; border-radius: 50% !important; object-fit: cover; display: block; }
 
 /* WinModing: quick download buttons on project cards / rows. */
 .quick-download-btn { padding: 8px 14px; font-size: 12.5px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; }

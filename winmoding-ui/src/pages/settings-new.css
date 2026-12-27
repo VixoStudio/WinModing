@@ -57,6 +57,17 @@
   flex: 0 1 250px; min-width: 0; box-sizing: border-box;
 }
 .settings-panel .settings-row input:not(.switch):focus { border-color: var(--accent-light); box-shadow: 0 0 0 3px rgba(var(--accent-rgb), .18); }
+.settings-panel .settings-java-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.settings-panel .settings-java-row input:not(.switch) { width: 210px; flex: 0 1 210px; }
+.settings-panel .settings-java-row .btn { flex: none; }
+.settings-panel .settings-row select {
+  background: rgba(var(--shade-rgb), 0.24); border: 1.5px solid var(--glass-border);
+  border-radius: 11px; padding: 10px 13px; font-size: 13.5px; font-family: inherit; color: var(--text);
+  width: 250px; max-width: 100%; flex: 0 1 250px; min-width: 0; box-sizing: border-box; outline: none; cursor: pointer;
+}
+.settings-panel .settings-row select:focus { border-color: var(--accent-light); box-shadow: 0 0 0 3px rgba(var(--accent-rgb), .18); }
+.settings-panel .settings-row select option { background: var(--select-panel); color: var(--text); }
+.settings-panel code { padding: 1px 5px; border-radius: 5px; background: rgba(var(--shade-rgb), 0.25); border: 1px solid var(--glass-border); font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; }
 
 .settings-account-card { padding: 16px 18px; border-radius: 18px; margin-bottom: 6px; background: rgba(var(--accent-rgb), 0.08); }
 .settings-account-face { width: 56px; height: 56px; flex: none; display: flex; align-items: center; justify-content: center; border-radius: 14px; overflow: hidden; background: rgba(var(--shade-rgb), 0.25); }

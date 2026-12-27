@@ -161,3 +161,81 @@ pub async fn pick_path(
     });
     rx.await.ok().flatten()
 }
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportedTextFile {
+    pub path: String,
+    pub content: String,
+}
+
+/// Shows a native "Save as…" dialog and writes UTF-8 text chosen by the user (settings export).
+#[tauri::command]
+pub async fn wm_export_text_file(
+    app: AppHandle,
+    default_name: String,
+    filters: Vec<String>,
+    content: String,
+) -> Result<Option<String>, LauncherError> {
+    const MAX_BYTES: usize = 4 * 1024 * 1024;
+    if content.len() > MAX_BYTES {
+        return Err(LauncherError::Message(
+            "Файл настроек слишком большой для экспорта (максимум 4 МБ)".into(),
+        ));
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let _ = app.run_on_main_thread(move || {
+        let mut dialog = rfd::FileDialog::new().set_file_name(default_name.as_str());
+        if !filters.is_empty() {
+            let names: Vec<&str> = filters.iter().map(String::as_str).collect();
+            dialog = dialog.add_filter("WinModing", &names);
+        }
+        let _ = tx.send(dialog.save_file());
+    });
+    let Some(path) = rx.await.ok().flatten() else {
+        return Ok(None);
+    };
+    tokio::fs::write(&path, content.as_bytes())
+        .await
+        .map_err(|err| crate::error::io_at(&path, err))?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+/// Shows a native "Open file…" dialog and returns the selected UTF-8 text file (settings import).
+#[tauri::command]
+pub async fn wm_import_text_file(
+    app: AppHandle,
+    filters: Vec<String>,
+) -> Result<Option<ImportedTextFile>, LauncherError> {
+    const MAX_BYTES: u64 = 4 * 1024 * 1024;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let _ = app.run_on_main_thread(move || {
+        let mut dialog = rfd::FileDialog::new();
+        if !filters.is_empty() {
+            let names: Vec<&str> = filters.iter().map(String::as_str).collect();
+            dialog = dialog.add_filter("WinModing", &names);
+        }
+        let _ = tx.send(dialog.pick_file());
+    });
+    let Some(path) = rx.await.ok().flatten() else {
+        return Ok(None);
+    };
+    let meta = tokio::fs::metadata(&path)
+        .await
+        .map_err(|err| crate::error::io_at(&path, err))?;
+    if meta.len() > MAX_BYTES {
+        return Err(LauncherError::Message(
+            "Файл настроек слишком большой (максимум 4 МБ)".into(),
+        ));
+    }
+    let bytes = tokio::fs::read(&path)
+        .await
+        .map_err(|err| crate::error::io_at(&path, err))?;
+    let content = String::from_utf8(bytes).map_err(|_| {
+        LauncherError::Message("Файл настроек должен быть в кодировке UTF-8".into())
+    })?;
+    Ok(Some(ImportedTextFile {
+        path: path.to_string_lossy().into_owned(),
+        content,
+    }))
+}

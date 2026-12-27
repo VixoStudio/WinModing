@@ -1549,8 +1549,7 @@ fn cf_game_and_loaders(values: &[String]) -> (Vec<String>, Vec<String>) {
             }
             continue;
         }
-        if matches!(lower.as_str(), "client" | "server" | "datapack")
-            || lower.starts_with("java ")
+        if matches!(lower.as_str(), "client" | "server" | "datapack") || lower.starts_with("java ")
         {
             continue;
         }
@@ -1642,7 +1641,10 @@ pub async fn catalog_project(
                 }))
             })
             .collect();
-        let links = data.get("links").cloned().unwrap_or(serde_json::Value::Null);
+        let links = data
+            .get("links")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
         let link = |key: &str| {
             links
                 .get(key)

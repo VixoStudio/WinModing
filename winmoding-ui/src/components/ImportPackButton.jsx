@@ -30,7 +30,7 @@ export default function ImportPackButton({ onImportPackFile, onImportInstance })
 
   return (
     <div className="import-wrap" ref={wrapRef}>
-      <button className="btn" onClick={() => setOpen((v) => !v)} aria-haspopup="menu" aria-expanded={open}>
+      <button className="btn" onClick={() => setOpen((v) => !v)} aria-haspopup="menu" aria-expanded={open} title="Импортировать сборку">
         <UploadIcon width={16} height={16} /> Импортировать <ChevronDownIcon width={14} height={14} />
       </button>
       {open && (

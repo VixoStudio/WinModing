@@ -383,15 +383,21 @@ impl HttpPool {
         if let Some(route) = best {
             if let Some(preferred) = ordered.first().cloned() {
                 let started = Instant::now();
-                match tokio::time::timeout(best_probe_timeout(&route), self.get_bytes_once(&preferred))
-                    .await
+                match tokio::time::timeout(
+                    best_probe_timeout(&route),
+                    self.get_bytes_once(&preferred),
+                )
+                .await
                 {
                     Ok(Ok(bytes)) => {
                         remember_best_route(&preferred, started.elapsed().as_millis() as u64);
                         return Ok(bytes);
                     }
                     Ok(Err(err)) if err.should_try_mirror() => {
-                        log::info!("best media mirror {} failed: {err}; racing fallbacks", route.base);
+                        log::info!(
+                            "best media mirror {} failed: {err}; racing fallbacks",
+                            route.base
+                        );
                         mark_skip_from_err(&preferred, &err);
                         if is_connect_like(&err) {
                             clear_best_route(&preferred);
@@ -402,7 +408,10 @@ impl HttpPool {
                     }
                     Ok(Err(err)) => return Err(err),
                     Err(_) => {
-                        log::info!("best media mirror {} timed out; racing fallbacks", route.base);
+                        log::info!(
+                            "best media mirror {} timed out; racing fallbacks",
+                            route.base
+                        );
                         clear_best_route(&preferred);
                         skip = 1;
                     }
@@ -574,8 +583,9 @@ impl HttpPool {
 
     pub async fn download_to(&self, url: &str, dest: &Path) -> Result<(), LauncherError> {
         let mut last = None;
-        let (ordered, _best) =
-            with_best_route(with_demoted_mirror(usable_candidates(alternate_urls(url, &[]))));
+        let (ordered, _best) = with_best_route(with_demoted_mirror(usable_candidates(
+            alternate_urls(url, &[]),
+        )));
         for candidate in ordered {
             let started = Instant::now();
             match self.download_to_once(&candidate, dest).await {
@@ -659,8 +669,9 @@ impl HttpPool {
         }
         let partial = partial_path(dest);
         let mut last_error = LauncherError::Message("download did not start".into());
-        let (ordered, _best) =
-            with_best_route(with_demoted_mirror(usable_candidates(alternate_urls(url, &[]))));
+        let (ordered, _best) = with_best_route(with_demoted_mirror(usable_candidates(
+            alternate_urls(url, &[]),
+        )));
         for candidate in ordered {
             for attempt in 1..=MAX_ATTEMPTS {
                 let started = Instant::now();
@@ -879,9 +890,8 @@ impl HttpPool {
         for client in clients {
             let url = url.to_string();
             let body = body.clone();
-            pending.push(async move {
-                dispatch_post(&client, &url, &body, allow_error_body).await
-            });
+            pending
+                .push(async move { dispatch_post(&client, &url, &body, allow_error_body).await });
         }
         let mut last = None;
         while let Some(item) = pending.next().await {
@@ -1452,7 +1462,8 @@ fn is_millida_proxy_url(url: &str) -> bool {
 fn millida_inner_url(url: &str) -> Option<String> {
     let parsed = reqwest::Url::parse(url).ok()?;
     if !parsed.host_str().is_some_and(|host| {
-        host.eq_ignore_ascii_case("api.millida.net") || host.eq_ignore_ascii_case("api.millida.trade")
+        host.eq_ignore_ascii_case("api.millida.net")
+            || host.eq_ignore_ascii_case("api.millida.trade")
     }) {
         return None;
     }
@@ -1584,10 +1595,9 @@ fn catalog_uses_millida() -> bool {
             .sticky
             .values()
             .any(|host| host.contains("millida.net") || host.contains("millida.trade"))
-            || memory
-                .best
-                .values()
-                .any(|route| route.host.contains("millida.net") || route.host.contains("millida.trade"))
+            || memory.best.values().any(|route| {
+                route.host.contains("millida.net") || route.host.contains("millida.trade")
+            })
     })
 }
 
@@ -1897,19 +1907,39 @@ fn alternate_urls(url: &str, extra_headers: &[(&str, &str)]) -> Vec<String> {
     }
     // Forge/NeoForge Maven and metadata mirrors (BMCLAPI + NeoForge mirror).
     if let Some(rest) = url.strip_prefix("https://maven.minecraftforge.net/") {
-        push_unique(&mut out, format!("https://bmclapi2.bangbang93.com/maven/{rest}"));
+        push_unique(
+            &mut out,
+            format!("https://bmclapi2.bangbang93.com/maven/{rest}"),
+        );
         push_unique(&mut out, format!("https://maven.minecraftforge.net/{rest}"));
     }
     if let Some(rest) = url.strip_prefix("https://files.minecraftforge.net/maven/") {
-        push_unique(&mut out, format!("https://bmclapi2.bangbang93.com/maven/{rest}"));
-        push_unique(&mut out, format!("https://files.minecraftforge.net/net/minecraftforge/forge/{rest}"));
+        push_unique(
+            &mut out,
+            format!("https://bmclapi2.bangbang93.com/maven/{rest}"),
+        );
+        push_unique(
+            &mut out,
+            format!("https://files.minecraftforge.net/net/minecraftforge/forge/{rest}"),
+        );
     }
-    if let Some(rest) = url.strip_prefix("https://files.minecraftforge.net/net/minecraftforge/forge/") {
-        push_unique(&mut out, format!("https://bmclapi2.bangbang93.com/maven/net/minecraftforge/forge/{rest}"));
+    if let Some(rest) =
+        url.strip_prefix("https://files.minecraftforge.net/net/minecraftforge/forge/")
+    {
+        push_unique(
+            &mut out,
+            format!("https://bmclapi2.bangbang93.com/maven/net/minecraftforge/forge/{rest}"),
+        );
     }
     if let Some(rest) = url.strip_prefix("https://maven.neoforged.net/releases/") {
-        push_unique(&mut out, format!("https://bmclapi2.bangbang93.com/maven/{rest}"));
-        push_unique(&mut out, format!("https://mirror.neoforged.net/releases/{rest}"));
+        push_unique(
+            &mut out,
+            format!("https://bmclapi2.bangbang93.com/maven/{rest}"),
+        );
+        push_unique(
+            &mut out,
+            format!("https://mirror.neoforged.net/releases/{rest}"),
+        );
     }
     out
 }
@@ -1995,8 +2025,7 @@ mod tests {
         let url = "https://api.curseforge.com/v1/mods/search?gameId=432";
         let order = alternate_urls(url, &[]);
         assert_eq!(
-            order[0],
-            "https://api.millida.net/v2/launcher/cf/v1/mods/search?gameId=432",
+            order[0], "https://api.millida.net/v2/launcher/cf/v1/mods/search?gameId=432",
             "RF CurseForge relay must receive the relayed /v1 path"
         );
         assert!(order
@@ -2030,9 +2059,8 @@ mod tests {
             "https://api.millida.net/v2/launcher/mr/v2/search?query=sodium"
         );
         assert!(order.iter().any(|item| item.starts_with(url)));
-        assert!(order.iter().any(|item| item.starts_with(
-            "https://api.millida.trade/v2/launcher/mr/v2/search?query=sodium"
-        )));
+        assert!(order.iter().any(|item| item
+            .starts_with("https://api.millida.trade/v2/launcher/mr/v2/search?query=sodium")));
         assert!(!order
             .iter()
             .any(|item| item.contains("staging-api.modrinth.com")));
@@ -2181,13 +2209,15 @@ mod tests {
     async fn live_minecraftservices_via_auth_pool() {
         let http = HttpPool::for_auth().expect("auth http client");
         let result = http
-            .get_json::<serde_json::Value>("https://api.minecraftservices.com/entitlements/mcstore", &[])
+            .get_json::<serde_json::Value>(
+                "https://api.minecraftservices.com/entitlements/mcstore",
+                &[],
+            )
             .await;
         // Must NOT be a connect/network error: RU SNI block must be bypassed
         // by the local SOCKS hop. 401/403 (Provider) means we reached Mojang.
         match result {
-            Err(LauncherError::Network { .. })
-            | Err(LauncherError::NetworkInterrupted { .. }) => {
+            Err(LauncherError::Network { .. }) | Err(LauncherError::NetworkInterrupted { .. }) => {
                 panic!("api.minecraftservices.com unreachable through auth hop chain");
             }
             other => {

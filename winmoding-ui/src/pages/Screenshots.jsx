@@ -2,7 +2,7 @@ import Select from '../components/Select.jsx';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CameraIcon, ChevronLeft, ChevronRight, ChevronDownIcon, CloseIcon, DownloadCloudIcon, CopyIcon,
-  CheckIcon, TrashIcon, SearchIcon, EditIcon,
+  CheckIcon, TrashIcon, SearchIcon, EditIcon, FolderIcon, PlayIcon,
 } from '../components/Icons.jsx';
 import ScreenshotEditor from '../components/ScreenshotEditor.jsx';
 import { queueThumb, bytesToBlobUrl } from '../utils/thumbs.js';
@@ -16,7 +16,7 @@ function keyOf(item) {
 // scrolls away before its turn is dropped. The main process serves a small JPEG made once and kept on disk (see mc/screenshots.js); here it
 // becomes a blob URL (freed when the card goes away). Before, every card asked for a full decode at once and the whole app froze.
 function ShotCard({
-  item, onOpen, onCopy, onDownload, onDelete, selected, selectionMode, onToggleSelect,
+  item, onOpen, onCopy, onDownload, onDelete, onReveal, selected, selectionMode, onToggleSelect,
 }) {
   const [thumb, setThumb] = useState(null);
   const elRef = useRef(null);
@@ -52,7 +52,14 @@ function ShotCard({
       onClick={selectionMode ? () => onToggleSelect(item) : onOpen}
     >
       <div className="shots-card-thumb">
-        {thumb ? <img src={thumb} alt="" decoding="async" draggable={false} /> : <div className="shots-card-loading" />}
+        {thumb
+          ? <img src={thumb} alt="" decoding="async" draggable={false} />
+          : item.kind === 'video'
+            ? <div className="shots-card-video-empty"><PlayIcon width={34} height={34} /></div>
+            : <div className="shots-card-loading" />}
+        {item.kind === 'video' && (
+          <span className="shots-card-kind"><PlayIcon width={11} height={11} /> Видео</span>
+        )}
         <span
           className={`shots-card-select ${selected ? 'active' : ''}`}
           role="checkbox"
@@ -63,7 +70,10 @@ function ShotCard({
           {selected && <CheckIcon width={14} height={14} />}
         </span>
         <div className="shots-card-actions">
-          <button className="icon-btn" title="Копировать" onClick={(e) => { e.stopPropagation(); onCopy(item); }}>
+          <button className="icon-btn" title="Открыть папку" onClick={(e) => { e.stopPropagation(); onReveal(item); }}>
+            <FolderIcon width={15} height={15} />
+          </button>
+          <button className="icon-btn" title={item.kind === 'video' ? 'Копировать путь' : 'Копировать'} onClick={(e) => { e.stopPropagation(); onCopy(item); }}>
             <CopyIcon width={15} height={15} />
           </button>
           <button className="icon-btn" title="Скачать" onClick={(e) => { e.stopPropagation(); onDownload(item); }}>
@@ -112,6 +122,7 @@ export default function Screenshots() {
   const [items, setItems] = useState(null);
   const [fullCache, setFullCache] = useState({});
   const [search, setSearch] = useState('');
+  const [kindFilter, setKindFilter] = useState('all');
   const [order, setOrder] = useState('newest');
   const [groupBy, setGroupBy] = useState('date');
   const [collapsed, setCollapsed] = useState(new Set());
@@ -135,10 +146,11 @@ export default function Screenshots() {
   const filteredItems = useMemo(() => {
     if (!items) return [];
     let list = items;
+    if (kindFilter !== 'all') list = list.filter((i) => (i.kind || 'image') === kindFilter);
     const q = search.trim().toLowerCase();
     if (q) list = list.filter((i) => i.instanceName.toLowerCase().includes(q) || i.filename.toLowerCase().includes(q));
     return [...list].sort((a, b) => (order === 'newest' ? b.mtime - a.mtime : a.mtime - b.mtime));
-  }, [items, search, order]);
+  }, [items, search, order, kindFilter]);
 
   const groups = useMemo(() => {
     const map = new Map();
@@ -174,7 +186,7 @@ export default function Screenshots() {
   // capping it to the last few keeps that bounded.
   const FULL_CACHE_LIMIT = 4;
   useEffect(() => {
-    if (!lightboxItem) return undefined;
+    if (!lightboxItem || lightboxItem.kind === 'video') return undefined;
     let cancelled = false;
     const key = keyOf(lightboxItem);
     if (!fullCache[key]) {
@@ -224,8 +236,13 @@ export default function Screenshots() {
     }
   }
 
+  async function handleReveal(item) {
+    const res = await window.api.screenshots.reveal(item.instanceId, item.filename);
+    if (!res?.ok) setError(res?.error || 'Не удалось открыть папку');
+  }
+
   async function handleDelete(item) {
-    if (!await wmConfirm('Удалить этот скриншот?')) return;
+    if (!await wmConfirm(item.kind === 'video' ? 'Удалить это видео?' : 'Удалить этот скриншот?')) return;
     const res = await window.api.screenshots.delete(item.instanceId, item.filename);
     if (!res.ok) { setError(res.error); return; }
     setItems((prev) => prev.filter((i) => keyOf(i) !== keyOf(item)));
@@ -263,12 +280,12 @@ export default function Screenshots() {
     setBulkBusy(true);
     const res = await window.api.screenshots.saveMany(selectedItems.map(({ instanceId, filename }) => ({ instanceId, filename })));
     setBulkBusy(false);
-    if (res.ok) { flashNote(`Сохранено скриншотов: ${res.count}`); clearSelection(); }
+    if (res.ok) { flashNote(`Сохранено файлов: ${res.count}`); clearSelection(); }
     else if (!res.canceled) setError(res.error);
   }
 
   async function bulkDelete() {
-    if (!await wmConfirm(`Удалить скриншоты (${selectedItems.length})? Файлы будут удалены безвозвратно.`)) return;
+    if (!await wmConfirm(`Удалить файлы (${selectedItems.length})? Файлы будут удалены безвозвратно.`)) return;
     setBulkBusy(true);
     const gone = new Set();
     for (const item of selectedItems) {
@@ -285,7 +302,7 @@ export default function Screenshots() {
   return (
     <div className="screenshots-page">
       <div className="page-header">
-        <h1>Скриншоты</h1>
+        <h1>Галерея</h1>
       </div>
 
       {error && <div className="error-text" style={{ marginBottom: 16 }}>{error}</div>}
@@ -295,6 +312,10 @@ export default function Screenshots() {
           <div className="search-bar" style={{ marginBottom: 0 }}>
             <SearchIcon width={18} height={18} />
             <input placeholder="Поиск по сборке или файлу…" value={search} onChange={(e) => setSearch(e.target.value)} />
+          </div>
+          <div className="select-chip">
+            Тип:
+            <Select value={kindFilter} onChange={setKindFilter} options={[{ value: 'all', label: 'Все' }, { value: 'image', label: 'Фото' }, { value: 'video', label: 'Видео' }]} />
           </div>
           <div className="select-chip">
             Сортировка:
@@ -317,9 +338,14 @@ export default function Screenshots() {
           </button>
           <div className="library-selection-actions">
             {selectedItems.length === 1 && (
-              <button className="btn" onClick={() => handleCopy(selectedItems[0])} disabled={bulkBusy}>
-                <CopyIcon width={15} height={15} /> {copied ? 'Скопировано' : 'Копировать'}
-              </button>
+              <>
+                <button className="btn" onClick={() => handleReveal(selectedItems[0])} disabled={bulkBusy}>
+                  <FolderIcon width={15} height={15} /> Открыть папку
+                </button>
+                <button className="btn" onClick={() => handleCopy(selectedItems[0])} disabled={bulkBusy}>
+                  <CopyIcon width={15} height={15} /> {copied ? 'Скопировано' : (selectedItems[0].kind === 'video' ? 'Копировать путь' : 'Копировать')}
+                </button>
+              </>
             )}
             <button className="btn" onClick={bulkDownload} disabled={bulkBusy}>
               <DownloadCloudIcon width={16} height={16} /> {bulkBusy ? 'Подождите…' : 'Скачать'}
@@ -339,7 +365,7 @@ export default function Screenshots() {
       ) : filteredItems.length === 0 ? (
         <div className="empty-state">
           <CameraIcon width={38} height={38} />
-          <p>{items.length === 0 ? 'Скриншотов пока нет. Они появятся здесь после того, как вы сделаете их в игре (клавиша F2).' : 'Ничего не найдено.'}</p>
+          <p>{items.length === 0 ? 'Галерея пока пуста. Скриншоты (F2) и видеоклипы из папок clips и recordings появятся здесь.' : 'Ничего не найдено.'}</p>
         </div>
       ) : (
         groups.map((g) => (
@@ -362,6 +388,7 @@ export default function Screenshots() {
                     onCopy={handleCopy}
                     onDownload={handleDownload}
                     onDelete={handleDelete}
+                    onReveal={handleReveal}
                     selected={selectedKeys.has(keyOf(item))}
                     selectionMode={selectionActive}
                     onToggleSelect={toggleSelect}
@@ -396,8 +423,21 @@ export default function Screenshots() {
 
           <div className="lightbox-body">
             <button className="icon-btn lightbox-close" onClick={() => setLightboxKey(null)} title="Закрыть (Esc)"><CloseIcon /></button>
-            <div className="lightbox-image-wrap">
-              {fullCache[keyOf(lightboxItem)] ? (
+            <div className={`lightbox-image-wrap ${lightboxItem.kind === 'video' ? 'is-video' : ''}`}>
+              {lightboxItem.kind === 'video' ? (
+                lightboxItem.url ? (
+                  <video
+                    key={keyOf(lightboxItem)}
+                    className="lightbox-video"
+                    src={lightboxItem.url}
+                    controls
+                    autoPlay
+                    playsInline
+                  />
+                ) : (
+                  <div className="progress-label">Не удалось открыть видео</div>
+                )
+              ) : fullCache[keyOf(lightboxItem)] ? (
                 <img src={fullCache[keyOf(lightboxItem)]} alt="" />
               ) : (
                 <div className="progress-label">Загрузка…</div>
@@ -406,15 +446,20 @@ export default function Screenshots() {
             <div className="lightbox-toolbar">
               <div>
                 <div className="lightbox-title">{lightboxItem.instanceName}</div>
-                <div className="lightbox-sub">{lightboxItem.filename} · {new Date(lightboxItem.mtime).toLocaleString('ru-RU')}</div>
+                <div className="lightbox-sub">{lightboxItem.kind === 'video' ? 'Видео' : 'Фото'} · {lightboxItem.filename} · {new Date(lightboxItem.mtime).toLocaleString('ru-RU')}</div>
               </div>
               <div className="lightbox-actions">
+                <button className="btn" onClick={() => handleReveal(lightboxItem)}>
+                  <FolderIcon width={15} height={15} /> Открыть папку
+                </button>
                 <button className="btn" onClick={() => handleCopy(lightboxItem)}>
-                  {copied ? <><CheckIcon width={15} height={15} /> Скопировано</> : <><CopyIcon width={15} height={15} /> Копировать</>}
+                  {copied ? <><CheckIcon width={15} height={15} /> Скопировано</> : <><CopyIcon width={15} height={15} /> {lightboxItem.kind === 'video' ? 'Копировать путь' : 'Копировать'}</>}
                 </button>
-                <button className="btn" onClick={() => setEditing(lightboxItem)}>
-                  <EditIcon width={15} height={15} /> Редактировать
-                </button>
+                {lightboxItem.kind !== 'video' && (
+                  <button className="btn" onClick={() => setEditing(lightboxItem)}>
+                    <EditIcon width={15} height={15} /> Редактировать
+                  </button>
+                )}
                 <button className="btn" onClick={() => handleDownload(lightboxItem)}>
                   <DownloadCloudIcon width={16} height={16} /> Скачать
                 </button>

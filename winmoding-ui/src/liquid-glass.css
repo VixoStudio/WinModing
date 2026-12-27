@@ -114,6 +114,13 @@ html[data-style="liquid"] .tab-bar {
   border: 1px solid rgba(var(--ink-rgb), 0.2);
   border-radius: 999px;
 }
+/* Один общий радиус у pill-контейнеров и их кнопок: иначе внутри пилюли (999px)
+   активная кнопка выглядит отдельным скруглённым прямоугольником. */
+html[data-style="liquid"] .pill-tabs > .pill-tab,
+html[data-style="liquid"] .search-tabs > .search-tab,
+html[data-style="liquid"] .tab-bar > .tab-bar-btn {
+  border-radius: 999px;
+}
 
 /* ---------- Кнопки: капсулы со стеклянным бликом ---------- */
 html[data-style="liquid"] .btn {

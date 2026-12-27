@@ -20,8 +20,19 @@ function cap(s) {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
-export default function InstanceSettingsModal({ instance, onClose, onRenamed, onDeleted, onDuplicated, onInstallChanged }) {
+export default function InstanceSettingsModal({ instance, onClose, onRenamed, onDeleted, onDuplicated, onInstallChanged, onOpenTransfer }) {
   const [tab, setTab] = useState('general');
+
+  useEffect(() => {
+    function onKey(e) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
 
   return (
     <div className="modal-overlay" onClick={onClose}>
@@ -35,7 +46,7 @@ export default function InstanceSettingsModal({ instance, onClose, onRenamed, on
             <span className="settings-modal-sep">›</span>
             <strong>Настройки</strong>
           </div>
-          <button className="icon-btn" onClick={onClose}><CloseIcon /></button>
+          <button className="icon-btn" onClick={onClose} title="Закрыть (Esc)" aria-label="Закрыть"><CloseIcon /></button>
         </div>
 
         <div className="settings-modal-body">
@@ -59,7 +70,7 @@ export default function InstanceSettingsModal({ instance, onClose, onRenamed, on
             {tab === 'install' && (
               <InstallTab instance={instance} onInstallChanged={onInstallChanged} />
             )}
-            {tab === 'game' && instance.loader !== 'horizon' && <GameTab instance={instance} />}
+            {tab === 'game' && instance.loader !== 'horizon' && <GameTab instance={instance} onOpenTransfer={onOpenTransfer} />}
           </div>
         </div>
       </div>
@@ -175,7 +186,7 @@ function presetValues(preset, totalMb) {
 }
 
 // "Эталон настроек игры": remember this build's game settings, or give the remembered ones to this build (see electron/mc/masterOptions.js).
-function GameOptionsBlock({ instance }) {
+function GameOptionsBlock({ instance, onOpenTransfer }) {
   const [busy, setBusy] = useState(null);
   const [msg, setMsg] = useState(null); // { ok, text }
   const [st, setSt] = useState(null); // { hasFile, state } | null while loading
@@ -207,6 +218,11 @@ function GameOptionsBlock({ instance }) {
       <div className="java-override-row" style={{ flexWrap: 'wrap', gap: 8 }}>
         <button className="btn" onClick={() => run('capture')} disabled={!!busy || noFile} title={noFile ? 'Сначала запустите сборку и выйдите из игры' : undefined}>{busy === 'capture' ? 'Запоминаю…' : 'Запомнить настройки игры'}</button>
         <button className="btn" onClick={() => run('apply')} disabled={!!busy || noFile} title={noFile ? 'Сначала запустите сборку и выйдите из игры' : undefined}>{busy === 'apply' ? 'Применяю…' : 'Применить эталон'}</button>
+        {onOpenTransfer && (
+          <button className="btn" onClick={onOpenTransfer} title="Перенести все настройки из другого профиля, выгрузить или загрузить файл options.txt">
+            Перенос настроек и файл…
+          </button>
+        )}
       </div>
       {msg && <p className={msg.ok ? 'settings-block-hint' : 'error-text'} style={{ marginTop: 8 }}>{msg.text}</p>}
       <div className="settings-block-hint" style={{ lineHeight: 1.6 }}>
@@ -259,10 +275,10 @@ function SharedServersBlock({ instance }) {
 }
 
 // "Игра": everything that is about the game's own settings for this build.
-function GameTab({ instance }) {
+function GameTab({ instance, onOpenTransfer }) {
   return (
     <div>
-      <GameOptionsBlock instance={instance} />
+      <GameOptionsBlock instance={instance} onOpenTransfer={onOpenTransfer} />
     </div>
   );
 }

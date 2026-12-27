@@ -32,6 +32,17 @@ export default function ImportLauncherModal({ onClose, onImport }) {
     }).catch(() => setState('error'));
   }, []);
 
+  useEffect(() => {
+    function onKey(e) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
   const group = state !== 'loading' && state !== 'error' && launcherId ? state.launchers[launcherId] : null;
   const rowId = (inst) => `${inst.root}|${inst.key}`;
 

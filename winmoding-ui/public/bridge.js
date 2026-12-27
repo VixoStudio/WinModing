@@ -322,7 +322,8 @@ const API_MAP = {
     "original",
     "saveEdited",
     "copyBytes",
-    "delete"
+    "delete",
+    "reveal"
   ],
   "recents": [
     "worlds",
@@ -826,25 +827,49 @@ const API_MAP = {
         mtime: Number(s.modified || 0) * 1000,
         size: s.size || 0,
         path: s.path,
+        kind: s.kind || 'image',
+        posterPath: s.posterPath || null,
+        url: cfs(s.path),
       })),
     };
   };
+  const findShot = (instanceId, filename) =>
+    shotIndex.find((x) => x.instanceId === instanceId && x.fileName === filename);
+  const dataUrlBytes = (url) => (url ? { ok: true, bytes: b64ToBytes(url) } : { ok: false, error: 'Не удалось прочитать файл' });
   const shotBytes = async (instanceId, filename) => {
-    const s = shotIndex.find((x) => x.instanceId === instanceId && x.fileName === filename);
-    if (!s) return { ok: false, error: 'Скриншот не найден' };
-    const url = await dataUrlFrom(s.path);
-    return url ? { ok: true, bytes: b64ToBytes(url) } : { ok: false, error: 'Не удалось прочитать файл' };
+    const s = findShot(instanceId, filename);
+    if (!s) return { ok: false, error: 'Файл не найден' };
+    if (s.kind === 'video') {
+      // Videos are played from their asset URL in the lightbox; cards use the sibling poster JPEG.
+      return { ok: false, error: 'Видео не имеет миниатюры' };
+    }
+    return dataUrlBytes(await dataUrlFrom(s.path));
   };
-  api.screenshots.thumbnail = shotBytes;
+  api.screenshots.thumbnail = (instanceId, filename) => {
+    const s = findShot(instanceId, filename);
+    if (!s) return Promise.resolve({ ok: false, error: 'Файл не найден' });
+    if (s.kind === 'video') {
+      return s.posterPath ? dataUrlFrom(s.posterPath).then(dataUrlBytes) : Promise.resolve({ ok: false, error: 'Нет миниатюры' });
+    }
+    return dataUrlFrom(s.path).then(dataUrlBytes);
+  };
   api.screenshots.full = shotBytes;
   api.screenshots.original = shotBytes;
   api.screenshots.save = async (instanceId, filename) => {
-    const s = shotIndex.find((x) => x.instanceId === instanceId && x.fileName === filename);
+    const s = findShot(instanceId, filename);
     if (!s) return { ok: false };
     await invoke('open_external', { url: s.path }).catch(() => {});
     return { ok: true };
   };
   api.screenshots.copy = async (instanceId, filename) => {
+    const s = findShot(instanceId, filename);
+    if (!s) return { ok: false };
+    if (s.kind === 'video') {
+      try {
+        await navigator.clipboard.writeText(s.path);
+        return { ok: true };
+      } catch { return { ok: false, error: 'Clipboard unavailable' }; }
+    }
     const res = await shotBytes(instanceId, filename);
     if (!res.ok) return res;
     try {
@@ -853,10 +878,20 @@ const API_MAP = {
     } catch { return { ok: false, error: 'Clipboard unavailable' }; }
   };
   api.screenshots.delete = async (instanceId, filename) => {
-    const s = shotIndex.find((x) => x.instanceId === instanceId && x.fileName === filename);
+    const s = findShot(instanceId, filename);
     if (!s) return { ok: false };
     await invoke('delete_screenshot', { path: s.path });
     return { ok: true };
+  };
+  api.screenshots.reveal = async (instanceId, filename) => {
+    const s = findShot(instanceId, filename);
+    if (!s) return { ok: false, error: 'Файл не найден' };
+    try {
+      await invoke('reveal_screenshot', { path: s.path });
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: String(e?.message || e) };
+    }
   };
 
   api.skins.list = async () => {
@@ -2560,6 +2595,261 @@ const API_MAP = {
   api.masterOptions.clear = async () => { try { localStorage.removeItem(MASTER_OPTIONS_KEY); } catch { /* ignore */ } return { ok: true }; };
   api.masterOptions.get = async () => ({ ok: true, master: readStoredJson(MASTER_OPTIONS_KEY) });
 
+  // ---------- Game options transfer (all options.txt settings between profiles, export/import) ----------
+  const GO_NL = String.fromCharCode(10);
+  const GO_CR = String.fromCharCode(13);
+  const GO_CARRY_FILE = 'winmoding-game-options.json';
+  const GO_BAK_SUFFIX = '.winmoding-bak';
+  const goStripBom = (text) => String(text || '').replace(String.fromCharCode(0xFEFF), '');
+  const goSplitLines = (text) => goStripBom(text).split(GO_CR + GO_NL).join(GO_NL).split(GO_NL);
+  function goParseOptionsText(text) {
+    const entries = new Map();
+    for (const line of goSplitLines(text)) {
+      if (!line) continue;
+      const i = line.indexOf(':');
+      if (i <= 0) continue;
+      const key = line.slice(0, i);
+      if (!key || key.indexOf(String.fromCharCode(0)) >= 0) continue;
+      entries.set(key, line.slice(i + 1));
+    }
+    return entries;
+  }
+  function goSummarize(entries) {
+    const transfer = goTransferable(entries);
+    const get = (keys) => { for (const k of keys) { if (transfer.has(k)) return transfer.get(k); } return null; };
+    let keybinds = 0;
+    for (const k of transfer.keys()) { if (k.startsWith('key_key.')) keybinds += 1; }
+    return {
+      total: transfer.size,
+      keybinds,
+      music: get(['soundCategory_music', 'musicVolume']),
+      sensitivity: get(['mouseSensitivity']),
+      fov: get(['fov']),
+    };
+  }
+  // options.txt has a service line version:<dataVersion> that belongs to the game version of the file.
+  // It is never transferred or restored, so another Minecraft version does not try to migrate wrongly.
+  function goTransferable(entries) {
+    const out = new Map();
+    for (const [key, value] of entries) { if (key === 'version') continue; out.set(key, value); }
+    return out;
+  }
+  function goMergeContent(targetContent, sourceEntries, onlyMissing) {
+    const lines = targetContent != null ? goSplitLines(targetContent) : [];
+    while (lines.length && lines[lines.length - 1] === '') lines.pop();
+    const present = new Set();
+    const out = [];
+    let changed = 0;
+    let added = 0;
+    for (const line of lines) {
+      const i = line.indexOf(':');
+      if (i > 0) {
+        const key = line.slice(0, i);
+        present.add(key);
+        if (sourceEntries.has(key)) {
+          const next = key + ':' + sourceEntries.get(key);
+          if (next !== line) {
+            if (onlyMissing) out.push(line);
+            else { out.push(next); changed += 1; }
+          } else out.push(line);
+        } else out.push(line);
+      } else out.push(line);
+    }
+    for (const [key, value] of sourceEntries) {
+      if (present.has(key)) continue;
+      out.push(key + ':' + value);
+      added += 1;
+    }
+    return { content: out.join(GO_NL) + (out.length ? GO_NL : ''), changed, added };
+  }
+  async function goHasOptionsFile(instanceId) {
+    const entries = (await invoke('wm_list_dir', { path: await fullRel(instanceId, '') })) || [];
+    return entries.some((e) => String(e.name || '').toLowerCase() === 'options.txt');
+  }
+  async function goReadOptions(instanceId) {
+    const path = await fullRel(instanceId, 'options.txt');
+    const exists = await goHasOptionsFile(instanceId).catch(() => false);
+    if (!exists) return { exists: false, path, content: '', entries: new Map() };
+    const content = String(await invoke('wm_read_text_file', { path }));
+    return { exists: true, path, content, entries: goParseOptionsText(content) };
+  }
+  async function goReadCarryover(instanceId) {
+    try {
+      const path = await fullRel(instanceId, GO_CARRY_FILE);
+      const data = JSON.parse(String(await invoke('wm_read_text_file', { path })));
+      const entries = new Map();
+      if (data && Array.isArray(data.entries)) {
+        for (const row of data.entries) {
+          if (Array.isArray(row) && row.length >= 2) entries.set(String(row[0]), String(row[1]));
+        }
+      }
+      return entries;
+    } catch { return new Map(); }
+  }
+  async function goWriteCarryover(instanceId, entries, sourceInfo) {
+    try {
+      const path = await fullRel(instanceId, GO_CARRY_FILE);
+      const payload = {
+        format: 'winmoding-game-options',
+        formatVersion: 1,
+        savedAt: new Date().toISOString(),
+        source: sourceInfo || null,
+        entries: [...entries.entries()],
+      };
+      await invoke('wm_write_text_file', { path, content: JSON.stringify(payload, null, 2) });
+    } catch { /* waiting-settings backup is best-effort */ }
+  }
+  async function goMergeIntoInstance(instanceId, sourceEntries, sourceInfo) {
+    const cleanSource = goTransferable(sourceEntries || new Map());
+    if (cleanSource.size === 0) return { ok: false, error: 'В источнике нет параметров настроек.' };
+    const running = await invoke('instance_is_running', { id: String(instanceId) }).catch(() => false);
+    if (running) return { ok: false, error: 'Сборка запущена — закройте игру и повторите.' };
+    const target = await goReadOptions(instanceId);
+    const merged = goMergeContent(target.exists ? target.content : null, cleanSource, false);
+    const wrote = !target.exists || merged.changed > 0 || merged.added > 0;
+    if (wrote) {
+      if (target.exists) {
+        try { await invoke('wm_write_text_file', { path: target.path + GO_BAK_SUFFIX, content: target.content }); } catch { /* backup is best-effort */ }
+      }
+      await invoke('wm_write_text_file', { path: target.path, content: merged.content });
+    }
+    await goWriteCarryover(instanceId, cleanSource, sourceInfo);
+    return {
+      ok: true,
+      total: cleanSource.size,
+      changed: merged.changed,
+      added: merged.added,
+      backup: target.exists && wrote,
+      created: !target.exists,
+      summary: goSummarize(cleanSource),
+    };
+  }
+  async function goRestorePending(instanceId) {
+    try {
+      const carry = await goReadCarryover(instanceId);
+      if (!carry.size) return 0;
+      const target = await goReadOptions(instanceId);
+      if (!target.exists) return 0;
+      const merged = goMergeContent(target.content, carry, true);
+      if (merged.added > 0) await invoke('wm_write_text_file', { path: target.path, content: merged.content });
+      return merged.added;
+    } catch { return 0; }
+  }
+  api.gameOptions = api.gameOptions || {};
+  api.gameOptions.status = async (instanceId) => {
+    try {
+      const file = await goReadOptions(instanceId);
+      const carry = await goReadCarryover(instanceId);
+      return { ok: true, hasFile: file.exists, summary: goSummarize(file.entries), carryover: carry.size };
+    } catch (e) { return { ok: false, error: errText(e), hasFile: false, summary: goSummarize(new Map()), carryover: 0 }; }
+  };
+  api.gameOptions.transfer = async (fromId, toId) => {
+    try {
+      if (String(fromId) === String(toId)) return { ok: false, error: 'Выберите другой профиль-источник.' };
+      const source = await goReadOptions(fromId);
+      if (!source.exists) return { ok: false, error: 'У исходной сборки ещё нет файла options.txt — запустите её один раз и выйдите из игры.' };
+      if (goTransferable(source.entries).size === 0) return { ok: false, error: 'В файле настроек источника нет параметров.' };
+      const res = await goMergeIntoInstance(toId, source.entries, { kind: 'profile', id: String(fromId) });
+      if (!res.ok) return res;
+      return { ...res, format: 'profile' };
+    } catch (e) { return { ok: false, error: errText(e) }; }
+  };
+  api.gameOptions.buildExportPayload = async (instanceId) => {
+    try {
+      const source = await goReadOptions(instanceId);
+      if (!source.exists) return { ok: false, error: 'У этой сборки ещё нет файла options.txt — запустите её один раз и выйдите из игры.' };
+      if (source.entries.size === 0) return { ok: false, error: 'В файле настроек нет параметров.' };
+      const rows = (await invoke('wm_overview').catch(() => [])) || [];
+      const row = rows.find((r) => String(r.id) === String(instanceId)) || {};
+      const entries = [...goTransferable(source.entries).entries()];
+      const options = {};
+      for (const [key, value] of entries) options[key] = value;
+      const payload = {
+        format: 'winmoding-game-settings',
+        formatVersion: 1,
+        exportedAt: new Date().toISOString(),
+        minecraftVersion: String(row.gameVersion || ''),
+        loader: String(row.loader || ''),
+        profileName: String(row.name || instanceId),
+        summary: goSummarize(source.entries),
+        entries,
+        options,
+      };
+      const rawName = String(row.name || 'profile');
+      let safeName = '';
+      for (const ch of rawName) {
+        const code = ch.charCodeAt(0);
+        const ok = (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || (code >= 1040 && code <= 1103) || code === 1105 || code === 1025 || ch === '_' || ch === '-';
+        safeName += ok ? ch : '-';
+      }
+      while (safeName.indexOf('--') >= 0) safeName = safeName.replace('--', '-');
+      while (safeName.charAt(0) === '-') safeName = safeName.slice(1);
+      while (safeName.charAt(safeName.length - 1) === '-') safeName = safeName.slice(0, -1);
+      safeName = safeName.slice(0, 40) || 'profile';
+      const mc = String(row.gameVersion || '');
+      const defaultName = 'winmoding-settings-' + safeName + (mc ? '-' + mc : '') + '.json';
+      return { ok: true, payload, defaultName, total: entries.length, summary: payload.summary };
+    } catch (e) { return { ok: false, error: errText(e) }; }
+  };
+  api.gameOptions.exportFile = async (instanceId) => {
+    try {
+      const built = await api.gameOptions.buildExportPayload(instanceId);
+      if (!built.ok) return built;
+      const path = await invoke('wm_export_text_file', { defaultName: built.defaultName, filters: ['json'], content: JSON.stringify(built.payload, null, 2) });
+      if (!path) return { ok: false, canceled: true };
+      return { ok: true, path: String(path), total: built.total, summary: built.summary };
+    } catch (e) { return { ok: false, error: errText(e) }; }
+  };
+  function goParseSettingsContent(content) {
+    const text = goStripBom(String(content || '')).trim();
+    if (!text) return { ok: false, error: 'Файл пустой.' };
+    if (text.charAt(0) === '{' || text.charAt(0) === '[') {
+      let data;
+      try { data = JSON.parse(text); } catch (e) { return { ok: false, error: 'Не удалось прочитать JSON: ' + errText(e) }; }
+      const entries = new Map();
+      const add = (k, v) => {
+        if (k == null) return;
+        const key = String(k);
+        if (!key || key.indexOf(GO_NL) >= 0 || key.indexOf(GO_CR) >= 0) return;
+        if (v == null || typeof v === 'object') return;
+        entries.set(key, String(v));
+      };
+      if (data && Array.isArray(data.entries)) {
+        for (const row of data.entries) { if (Array.isArray(row) && row.length >= 2) add(row[0], row[1]); }
+      } else if (Array.isArray(data)) {
+        for (const row of data) { if (Array.isArray(row) && row.length >= 2) add(row[0], row[1]); }
+      } else if (data && data.options && typeof data.options === 'object') {
+        for (const k of Object.keys(data.options)) add(k, data.options[k]);
+      } else if (data && typeof data === 'object') {
+        for (const k of Object.keys(data)) add(k, data[k]);
+      }
+      if (entries.size === 0) return { ok: false, error: 'В файле не найдено параметров настроек.' };
+      return { ok: true, entries, format: (data && data.format) || 'json' };
+    }
+    const entries = goParseOptionsText(text);
+    if (entries.size === 0) return { ok: false, error: 'Не удалось распознать файл настроек: ожидается файл WinModing (.json) или options.txt.' };
+    return { ok: true, entries, format: 'options.txt' };
+  }
+  api.gameOptions.parseImportContent = (content) => goParseSettingsContent(content);
+  api.gameOptions.applyImportContent = async (toId, content, sourceInfo) => {
+    try {
+      const parsed = goParseSettingsContent(content);
+      if (!parsed.ok) return parsed;
+      const res = await goMergeIntoInstance(toId, parsed.entries, sourceInfo || { kind: 'file' });
+      if (!res.ok) return res;
+      return { ...res, format: parsed.format };
+    } catch (e) { return { ok: false, error: errText(e) }; }
+  };
+  api.gameOptions.importFile = async (toId) => {
+    try {
+      const picked = await invoke('wm_import_text_file', { filters: ['json', 'txt'] });
+      if (!picked) return { ok: false, canceled: true };
+      return await api.gameOptions.applyImportContent(toId, picked.content, { kind: 'file', path: String(picked.path || '') });
+    } catch (e) { return { ok: false, error: errText(e) }; }
+  };
+  api.gameOptions.restorePending = (instanceId) => goRestorePending(instanceId);
+  async function restorePendingGameOptions(instanceId) { await goRestorePending(instanceId); }
+
   // ---------- Honest answers for operations that are not implemented in Rust yet ----------
   api.java = api.java || {};
   api.java.browse = async () => {
@@ -2847,7 +3137,52 @@ const API_MAP = {
   };
   api.instances.isRunning = (id) => invoke('instance_is_running', { id: String(id) }).catch(() => false);
 
+  // Visuals (мод Millida): перед запуском кладём config/millida-preset.json, если выбор ещё не передан.
+  const VISUALS_PRESET_KEY = 'winmoding.visualsPreset.v1';
+  async function deliverVisualsPreset(instanceId) {
+    try {
+      const all = JSON.parse(localStorage.getItem(VISUALS_PRESET_KEY) || '{}');
+      const rec = all[String(instanceId)];
+      if (!rec || !rec.preset || !rec.pending) return;
+      if (!/^(pvp189|crystals|anarchy)$/.test(String(rec.preset))) return;
+      // Наборы визуалов читает мод Millida: без установленного мода файл не сработает.
+      // Сначала убеждаемся, что jar установлен и актуален; иначе выбор остаётся pending до следующего запуска.
+      let modReady = false;
+      try {
+        const mod = await api.millidaMod.status(instanceId);
+        if (mod && mod.ok && mod.supported) {
+          if (mod.fresh) modReady = true;
+          else {
+            const installed = await api.millidaMod.install(instanceId);
+            modReady = !!(installed && installed.ok && installed.fresh);
+          }
+        }
+      } catch { modReady = false; }
+      if (!modReady) return;
+      const dir = String(await invoke('instance_full_path', { id: String(instanceId) })).split(String.fromCharCode(92)).join('/').replace(/[/]+$/, '');
+      await invoke('wm_write_text_file', { path: dir + '/config/millida-preset.json', content: JSON.stringify({ preset: String(rec.preset) }) });
+      const fresh = JSON.parse(localStorage.getItem(VISUALS_PRESET_KEY) || '{}');
+      if (fresh[String(instanceId)] && fresh[String(instanceId)].preset === rec.preset) {
+        fresh[String(instanceId)].pending = false;
+        localStorage.setItem(VISUALS_PRESET_KEY, JSON.stringify(fresh));
+        try { window.dispatchEvent(new Event('winmoding:visuals-changed')); } catch {}
+      }
+    } catch { /* запись не должна мешать запуску; выбор останется до следующего запуска */ }
+  }
+  // Мод Millida (визуалы, скины, косметика): статус и установка официального jar с cdn.millida.net.
+  api.millidaMod = api.millidaMod || {};
+  api.millidaMod.status = async (id) => {
+    try { return { ok: true, ...(await invoke('millida_mod_status', { instanceId: String(id) })) }; }
+    catch (e) { return { ok: false, error: errText(e) }; }
+  };
+  api.millidaMod.install = async (id) => {
+    try { return { ok: true, ...(await invoke('millida_mod_install', { instanceId: String(id) })) }; }
+    catch (e) { return { ok: false, error: errText(e) }; }
+  };
   const launchStarts = new Map();
+  // Ручной вызов доставки визуалов (тот же путь, что и перед запуском) — для диагностики и тестов.
+  api.visuals = api.visuals || {};
+  api.visuals.deliver = (id) => deliverVisualsPreset(String(id));
   api.instances.runningStartTimes = () => {
     const out = Object.fromEntries(launchStarts);
     for (const [key, cur] of activeSessions) {
@@ -2873,6 +3208,8 @@ const API_MAP = {
         invoke('instance_options', { id: key }).catch(() => ({})),
       ]);
       const xmx = Number(opts?.xmxMb || options?.memory?.maximum || options?.memory?.max || settings?.memoryMax || 0) || null;
+      await deliverVisualsPreset(key);
+      try { await restorePendingGameOptions(key); } catch { /* restore must never block launch */ }
       const receipt = await invoke('launch_game', {
         instanceId: key,
         accountId,

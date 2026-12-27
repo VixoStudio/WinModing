@@ -235,27 +235,28 @@ pub async fn download_server_jar(
             )
         }
         ServerKind::Fabric => {
-            let loader = if let Some(build) = server.build.as_deref().filter(|value| !value.is_empty()) {
-                build.to_string()
-            } else {
-                let entries: Value = http
-                    .get_json(
-                        &format!(
-                            "https://meta.fabricmc.net/v2/versions/loader/{}",
-                            server.game_version
-                        ),
-                        &[],
-                    )
-                    .await
-                    .unwrap_or(Value::Null);
-                entries
-                    .as_array()
-                    .and_then(|items| items.first())
-                    .and_then(|entry| entry.pointer("/loader/version"))
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("0.20.1")
-                    .to_string()
-            };
+            let loader =
+                if let Some(build) = server.build.as_deref().filter(|value| !value.is_empty()) {
+                    build.to_string()
+                } else {
+                    let entries: Value = http
+                        .get_json(
+                            &format!(
+                                "https://meta.fabricmc.net/v2/versions/loader/{}",
+                                server.game_version
+                            ),
+                            &[],
+                        )
+                        .await
+                        .unwrap_or(Value::Null);
+                    entries
+                        .as_array()
+                        .and_then(|items| items.first())
+                        .and_then(|entry| entry.pointer("/loader/version"))
+                        .and_then(|value| value.as_str())
+                        .unwrap_or("0.20.1")
+                        .to_string()
+                };
             // Fabric installer 1.1.0 is compatible with current loader metadata and Java 21.
             let url = format!(
                 "https://meta.fabricmc.net/v2/versions/loader/{}/{}/1.1.0/server/jar",
@@ -316,9 +317,14 @@ pub async fn start_server(
         .await
         .map_err(|e| io_at(dir.join("eula.txt"), e))?;
     let props_path = dir.join("server.properties");
-    let mut props = tokio::fs::read_to_string(&props_path).await.unwrap_or_default();
+    let mut props = tokio::fs::read_to_string(&props_path)
+        .await
+        .unwrap_or_default();
     let port_line = format!("server-port={}", server.port);
-    if let Some(index) = props.lines().position(|line| line.starts_with("server-port=")) {
+    if let Some(index) = props
+        .lines()
+        .position(|line| line.starts_with("server-port="))
+    {
         let mut lines: Vec<String> = props.lines().map(str::to_string).collect();
         lines[index] = port_line;
         props = lines.join("\n") + "\n";
@@ -335,7 +341,12 @@ pub async fn start_server(
     let mut command = Command::new(java_path);
     command
         .current_dir(&dir)
-        .args(["-Dfile.encoding=UTF-8", "-jar", jar.to_string_lossy().as_ref(), "nogui"])
+        .args([
+            "-Dfile.encoding=UTF-8",
+            "-jar",
+            jar.to_string_lossy().as_ref(),
+            "nogui",
+        ])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .stdin(std::process::Stdio::piped());

@@ -76,6 +76,13 @@ export default function LogTab({ instance, liveText, liveBase = 0, emptyMessage,
   const [historicalContent, setHistoricalContent] = useState('');
   const [loadingFile, setLoadingFile] = useState(false);
   const [dropdownOpen, setDropdownOpen] = useState(false);
+
+  useEffect(() => {
+    if (!dropdownOpen) return undefined;
+    function onKey(e) { if (e.key === 'Escape') { e.preventDefault(); setDropdownOpen(false); } }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [dropdownOpen]);
   const [level, setLevel] = useState('all');
   const [copied, setCopied] = useState(false);
   const scrollRef = useRef(null);

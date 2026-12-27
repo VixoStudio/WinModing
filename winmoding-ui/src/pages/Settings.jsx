@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { LogOutIcon, UserIcon, PaletteIcon, DownloadIcon, SettingsIcon, RefreshIcon } from '../components/Icons.jsx';
+import { LogOutIcon, UserIcon, PaletteIcon, SettingsIcon, RefreshIcon, StarIcon, InfoIcon } from '../components/Icons.jsx';
 import GcPicker from '../components/GcPicker.jsx';
 import AccountFace from '../components/AccountFace.jsx';
 import InterfaceTab from '../components/InterfaceTab.jsx';
@@ -7,17 +7,19 @@ import PlaySettings from './PlaySettings.jsx';
 import LegacySettings from './LegacySettings.jsx';
 import { MEM_STEP, MEM_FLOOR, memoryCap, formatMb } from '../utils/memory.js';
 import { interfaceOf } from '../utils/theme.js';
+import { modInstallLabel, modStatusLine, presetCaption, presetTitle, useMillidaMod, useVisualsTarget } from '../utils/visualsPreset.js';
 import './settings-new.css';
 
 const TABS = [
   { id: 'account', label: 'Аккаунт', Icon: UserIcon },
   { id: 'appearance', label: 'Интерфейс', Icon: PaletteIcon },
   { id: 'game', label: 'Игра и Java', Icon: SettingsIcon },
+  { id: 'visuals', label: 'Визуалы', Icon: StarIcon },
   { id: 'sync', label: 'Облачная статистика', Icon: RefreshIcon },
-  { id: 'about', label: 'О лаунчере', Icon: SettingsIcon },
+  { id: 'about', label: 'О лаунчере', Icon: InfoIcon },
 ];
 
-export default function Settings({ account, onAccountChange, onSettingsChange, onOpenAccounts, onNavigate }) {
+export default function Settings({ account, instances = [], onAccountChange, onSettingsChange, onOpenAccounts, onNavigate }) {
   const [tab, setTab] = useState('account');
   const [settings, setSettings] = useState(null);
   const [javaStatus, setJavaStatus] = useState(null);
@@ -30,6 +32,10 @@ export default function Settings({ account, onAccountChange, onSettingsChange, o
   const [googleBusy, setGoogleBusy] = useState(false);
   const [googleMsg, setGoogleMsg] = useState(null);
   const [appDir, setAppDir] = useState('');
+  const visuals = useVisualsTarget(instances);
+  const iface = interfaceOf(settings);
+  // Статус мода запрашиваем только когда открыт раздел «Визуалы» (иначе лишний запрос к CDN).
+  const millidaMod = useMillidaMod(visuals.target?.id, iface === 'library' && tab === 'visuals');
 
   useEffect(() => {
     window.api.settings.get().then((s) => {
@@ -69,6 +75,11 @@ export default function Settings({ account, onAccountChange, onSettingsChange, o
     setSettings(next);
     onSettingsChange?.(next);
     window.api.settings.set({ maxMemoryMb: max, minMemoryMb: Math.min(1024, max) });
+  }
+
+  async function browseJava() {
+    const res = await window.api.java.browse?.().catch(() => null);
+    if (res?.ok && res.path) updateSetting('javaPath', res.path);
   }
 
   async function handleLogout() {
@@ -114,13 +125,12 @@ export default function Settings({ account, onAccountChange, onSettingsChange, o
   // «Игровой» — второй стиль (горизонтальные вкладки-пилюли и дашборд),
   // «Лаунчер» — третий стиль (окно с панелью инструментов и группами-рамками).
   // Общие данные и обработчики живут здесь, разметка у каждого интерфейса своя.
-  const iface = interfaceOf(settings);
   if (iface !== 'library') {
     const ctx = {
       account, accountTypeLabel, settings, updateSetting, updateSettings, onOpenAccounts, onNavigate, handleLogout,
       javaStatus, totalMem, memCap, memDraft, setMemDraft, commitMemory,
       googleAcc, googleEmail, setGoogleEmail, googleSecret, setGoogleSecret, googleBusy, googleMsg,
-      loginGoogle, runGoogleSync, logoutGoogle, appVersion, appDir,
+      loginGoogle, runGoogleSync, logoutGoogle, appVersion, appDir, instances,
     };
     return iface === 'play' ? <PlaySettings {...ctx} /> : <LegacySettings {...ctx} />;
   }
@@ -149,7 +159,7 @@ export default function Settings({ account, onAccountChange, onSettingsChange, o
               <p className="settings-panel-sub">Активный аккаунт используется для запуска игры и ведения статистики.</p>
               {account ? (
                 <div className="account-card settings-account-card">
-                  <div className="settings-account-face"><AccountFace account={account} size={56} iconSize={24} /></div>
+                  <div className="settings-account-face"><AccountFace account={account} size={56} iconSize={24} plain={settings.avatarMode === 'classic'} /></div>
                   <div style={{ flex: '1 1 150px', minWidth: 0 }}>
                     <div className="settings-account-name">{account.name}</div>
                     <div className="settings-account-type">{accountTypeLabel}</div>
@@ -190,7 +200,10 @@ export default function Settings({ account, onAccountChange, onSettingsChange, o
                   <div className="settings-row-label">Путь к Java</div>
                   <div className="settings-row-desc">{javaStatus?.ok ? `Найдена Java ${javaStatus.version || javaStatus.major}` : 'Java не найдена — оставьте пустым для использования PATH или укажите путь к javaw.exe'}</div>
                 </div>
-                <input value={settings.javaPath} onChange={(e) => updateSetting('javaPath', e.target.value)} placeholder="java" />
+                <div className="settings-java-row">
+                  <input value={settings.javaPath || ''} onChange={(e) => updateSetting('javaPath', e.target.value)} placeholder="java" />
+                  <button type="button" className="btn" onClick={browseJava}>Обзор…</button>
+                </div>
               </div>
               <div className="settings-row">
                 <div>
@@ -238,6 +251,69 @@ export default function Settings({ account, onAccountChange, onSettingsChange, o
                   ))}
                 </div>
               </div>
+            </section>
+          )}
+
+          {tab === 'visuals' && (
+            <section>
+              <h2 className="settings-panel-title">Визуалы</h2>
+              <p className="settings-panel-sub">
+                Наборы визуалов мода Millida: «PvP 1.8.9», «Кристаллы» и «Анархии и визуалы». Выбор хранится у каждой сборки отдельно.
+                Визуалы работают через официальный мод Millida — лаунчер сам скачает и установит его в выбранную сборку (Fabric, Quilt, Forge или NeoForge),
+                а для Fabric/Quilt — и Fabric API, если его ещё нет; перед следующим запуском в папку сборки попадёт файл <code>config/millida-preset.json</code>: мод прочитает его один раз, применит набор в игре и удалит файл.
+              </p>
+              {instances.length === 0 ? (
+                <div className="settings-empty-card">
+                  <p>Сборок пока нет — создайте сборку, чтобы выбрать для неё визуалы.</p>
+                </div>
+              ) : (
+                <>
+                  <div className="settings-row">
+                    <div>
+                      <div className="settings-row-label">Сборка</div>
+                      <div className="settings-row-desc">Для какой сборки выбрать набор визуалов.</div>
+                    </div>
+                    <select value={visuals.target?.id || ''} onChange={(e) => visuals.setTarget(e.target.value)}>
+                      {instances.map((i) => (
+                        <option key={i.id} value={i.id}>{i.name} · {i.mcVersion}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="settings-row">
+                    <div>
+                      <div className="settings-row-label">Текущий набор</div>
+                      <div className="settings-row-desc">
+                        {visuals.chosen
+                          ? `${presetTitle(visuals.chosen)} — ${presetCaption(visuals.chosen)}.${visuals.pending ? ' Запишется при следующем запуске сборки.' : ''}`
+                          : 'Не выбран — мод использует свои обычные визуалы.'}
+                      </div>
+                    </div>
+                    <div className="gc-picker-row">
+                      <button type="button" className="btn btn-primary" onClick={visuals.open}>Открыть визуалы</button>
+                      {visuals.chosen && <button type="button" className="btn" onClick={visuals.reset}>Сбросить</button>}
+                    </div>
+                  </div>
+                  <div className="settings-row">
+                    <div>
+                      <div className="settings-row-label">Мод Millida</div>
+                      <div className="settings-row-desc">{modStatusLine(millidaMod)}</div>
+                    </div>
+                    {millidaMod.error ? (
+                      <button type="button" className="btn" onClick={() => millidaMod.retry()}>Повторить</button>
+                    ) : millidaMod.status?.supported && !millidaMod.status.fresh ? (
+                      <button
+                        type="button" className="btn btn-primary" disabled={millidaMod.installing}
+                        onClick={() => millidaMod.install().catch(() => {})}
+                      >
+                        {millidaMod.installing ? 'Загрузка…' : modInstallLabel(millidaMod.status)}
+                      </button>
+                    ) : null}
+                  </div>
+                  <div className="hint-text" style={{ marginTop: 8 }}>
+                    В окне визуалов — три набора с картинками. Мод Millida устанавливается автоматически при первом выборе набора; для Vanilla-сборок визуалы недоступны.
+                  </div>
+                </>
+              )}
             </section>
           )}
 

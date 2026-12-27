@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  HomeIcon, SearchIcon, LibraryIcon, SettingsIcon, ShirtIcon, CameraIcon, BarChartIcon, BoxIcon, ModrinthIcon,
+  HomeIcon, SearchIcon, LibraryIcon, SettingsIcon, ShirtIcon, CameraIcon, BarChartIcon, BoxIcon, ModrinthIcon, CloseIcon,
 } from './Icons.jsx';
 import searchMascot from '../assets/search-mascot.gif';
 
@@ -11,7 +11,7 @@ const PAGE_ITEMS = [
   { page: 'modrinth', label: 'Modrinth', Icon: ModrinthIcon },
   { page: 'library', label: 'Библиотека', Icon: LibraryIcon },
   { page: 'skins', label: 'Скины', Icon: ShirtIcon },
-  { page: 'screenshots', label: 'Скриншоты', Icon: CameraIcon },
+  { page: 'screenshots', label: 'Галерея', Icon: CameraIcon },
   { page: 'stats', label: 'Статистика', Icon: BarChartIcon, flag: 'showStatsTab' },
   { page: 'settings', label: 'Настройки', Icon: SettingsIcon },
 ];
@@ -55,6 +55,19 @@ export default function CommandPalette({
 
   useEffect(() => { setActive(0); }, [query]);
 
+  // Esc закрывает палитру, даже если фокус ушёл из поля ввода (например, после клика по списку).
+  useEffect(() => {
+    function onDocKey(e) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    }
+    window.addEventListener('keydown', onDocKey, true);
+    return () => window.removeEventListener('keydown', onDocKey, true);
+  }, [onClose]);
+
   function activate(item) {
     if (!item) return;
     item.go();
@@ -80,6 +93,9 @@ export default function CommandPalette({
             onKeyDown={onKeyDown}
             placeholder="Куда перейти? Раздел или название сборки…"
           />
+          <button type="button" className="cmdk-close" onClick={onClose} title="Закрыть (Esc)" aria-label="Закрыть">
+            <CloseIcon width={18} height={18} />
+          </button>
         </div>
         <div className="cmdk-list">
           {items.length === 0 ? (

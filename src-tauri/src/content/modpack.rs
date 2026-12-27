@@ -597,22 +597,13 @@ async fn install_archive(
         PackContent::Modrinth {
             files,
             overrides_prefixes,
-        } => {
-            populate_modrinth_pack(&http, &root, archive_path, files, overrides_prefixes).await
-        }
+        } => populate_modrinth_pack(&http, &root, archive_path, files, overrides_prefixes).await,
         PackContent::CurseForge {
             files,
             overrides_prefix,
         } => {
-            populate_curseforge_pack(
-                &http,
-                &root,
-                archive_path,
-                files,
-                overrides_prefix,
-                api_key,
-            )
-            .await
+            populate_curseforge_pack(&http, &root, archive_path, files, overrides_prefix, api_key)
+                .await
         }
     };
     if let Err(err) = populated {
@@ -675,7 +666,11 @@ fn pick_mrpack_file(version: &Value) -> Option<(String, String, Option<String>)>
                     .is_some_and(|name| name.to_ascii_lowercase().ends_with(".mrpack"))
             })
         })
-        .or_else(|| files.iter().find(|file| file.get("primary").and_then(|value| value.as_bool()) == Some(true)))
+        .or_else(|| {
+            files
+                .iter()
+                .find(|file| file.get("primary").and_then(|value| value.as_bool()) == Some(true))
+        })
         .or_else(|| files.first())?;
     let filename = chosen.get("filename")?.as_str()?.to_string();
     let url = chosen.get("url")?.as_str()?.to_string();
@@ -821,32 +816,35 @@ pub(crate) async fn install_modpack_catalog(
             Some(value) => Some(value.to_string()),
             None => super::fetch_modrinth_icon(&http, &actual_project_id).await,
         };
-        let version_value: Value = if let Some(id) = version_id.filter(|value| !value.trim().is_empty()) {
-            http.get_json(
-                &format!("{MODRINTH_API}/version/{}", urlencoding::encode(id.trim())),
-                &[],
-            )
-            .await?
-        } else {
-            let list: Vec<Value> = http
-                .get_json(
-                    &format!(
-                        "{MODRINTH_API}/project/{}/version",
-                        urlencoding::encode(&actual_project_id)
-                    ),
+        let version_value: Value =
+            if let Some(id) = version_id.filter(|value| !value.trim().is_empty()) {
+                http.get_json(
+                    &format!("{MODRINTH_API}/version/{}", urlencoding::encode(id.trim())),
                     &[],
                 )
-                .await?;
-            list.into_iter()
-                .find(|row| pick_mrpack_file(row).is_some())
-                .ok_or_else(|| {
-                    LauncherError::Message(format!(
-                        "no modpack version with .mrpack for {actual_project_id}"
-                    ))
-                })?
-        };
+                .await?
+            } else {
+                let list: Vec<Value> = http
+                    .get_json(
+                        &format!(
+                            "{MODRINTH_API}/project/{}/version",
+                            urlencoding::encode(&actual_project_id)
+                        ),
+                        &[],
+                    )
+                    .await?;
+                list.into_iter()
+                    .find(|row| pick_mrpack_file(row).is_some())
+                    .ok_or_else(|| {
+                        LauncherError::Message(format!(
+                            "no modpack version with .mrpack for {actual_project_id}"
+                        ))
+                    })?
+            };
         let (file_name, url, sha1) = pick_mrpack_file(&version_value).ok_or_else(|| {
-            LauncherError::Message(format!("modpack version has no .mrpack file for {actual_project_id}"))
+            LauncherError::Message(format!(
+                "modpack version has no .mrpack file for {actual_project_id}"
+            ))
         })?;
         let actual_version = version_value
             .get("id")
@@ -1026,8 +1024,8 @@ pub(crate) fn export_profile_mrpack(
     let mut writer = zip::ZipWriter::new(file);
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
-    let index_body = serde_json::to_vec_pretty(&index)
-        .map_err(|err| LauncherError::Message(err.to_string()))?;
+    let index_body =
+        serde_json::to_vec_pretty(&index).map_err(|err| LauncherError::Message(err.to_string()))?;
     writer
         .start_file("modrinth.index.json", options)
         .map_err(|err| LauncherError::Message(format!("mrpack index: {err}")))?;
@@ -1091,14 +1089,5 @@ pub(crate) async fn install_modpack_file(
         ));
     }
     let api_key = state.paths.read_curseforge_key();
-    install_archive(
-        app,
-        state,
-        &archive,
-        None,
-        None,
-        None,
-        &api_key,
-    )
-    .await
+    install_archive(app, state, &archive, None, None, None, &api_key).await
 }

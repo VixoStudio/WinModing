@@ -21,7 +21,7 @@ export const THEMES = [
 ];
 
 export const DEFAULT_APPEARANCE = {
-  theme: 'winmoding', accentColor: 'green', accentCustom: '#2fa86b', uiMode: 'old', avatarMode: 'skin', interfaceStyle: 'liquid', glassOpacity: 50, glassBlur: 50, bgFile: null, bgDim: 50, bgBlur: 0, uiScale: 100, density: 'normal',
+  theme: 'winmoding', accentColor: 'green', accentCustom: '#2fa86b', uiMode: 'old', avatarMode: 'skin', interfaceStyle: 'liquid', glassOpacity: 50, glassBlur: 50, bgFile: null, bgDim: 50, bgBlur: 0, homeScene: true, homeSceneFile: null, uiScale: 100, density: 'normal',
 };
 
 const hexToRgb = (hex) => {

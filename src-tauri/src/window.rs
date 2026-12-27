@@ -59,7 +59,10 @@ pub fn open_with_os(target: &str) -> Result<(), LauncherError> {
     #[cfg(windows)]
     {
         let lower = target.to_ascii_lowercase();
-        if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:") {
+        if lower.starts_with("http://")
+            || lower.starts_with("https://")
+            || lower.starts_with("mailto:")
+        {
             // Only these schemes reach the protocol handler. Anything else
             // (`search-ms:`, `ms-settings:`, `ms-msdt:`…) is treated as a file
             // path below and never runs as a registered protocol command.
@@ -93,10 +96,7 @@ pub fn open_with_os(target: &str) -> Result<(), LauncherError> {
 }
 
 #[cfg(windows)]
-fn spawn_hidden(
-    mut command: std::process::Command,
-    target: &str,
-) -> Result<(), LauncherError> {
+fn spawn_hidden(mut command: std::process::Command, target: &str) -> Result<(), LauncherError> {
     use std::os::windows::process::CommandExt;
     command.creation_flags(0x0800_0000);
     command

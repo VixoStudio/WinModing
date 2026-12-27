@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import InstanceTile from '../components/InstanceTile.jsx';
 import FolderTile from '../components/FolderTile.jsx';
 import DownloadTile from '../components/DownloadTile.jsx';
@@ -6,7 +6,7 @@ import CreateInstanceModal from '../components/CreateInstanceModal.jsx';
 import CreateFolderModal from '../components/CreateFolderModal.jsx';
 import ImportPackButton from '../components/ImportPackButton.jsx';
 import {
-  PlusIcon, SearchIcon, PlayIcon, GlobeIcon, ServerIcon, MoreVerticalIcon, BoxIcon, TrashIcon,
+  PlusIcon, SearchIcon, PlayIcon, GlobeIcon, ServerIcon, MoreVerticalIcon, BoxIcon, TrashIcon, FolderPlusIcon,
 } from '../components/Icons.jsx';
 import { formatRelativeDate } from '../api/modrinth.js';
 import './Home.css';
@@ -28,6 +28,13 @@ function RecentPlayRow({ item, kind, onPlay, onOpenInstance, onDismiss }) {
   const isServer = kind === 'server';
   const [menuOpen, setMenuOpen] = useState(false);
   const unreachable = isServer && item.reachable === false;
+
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    function onKey(e) { if (e.key === 'Escape') { e.preventDefault(); setMenuOpen(false); } }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [menuOpen]);
 
   return (
     <div className="recent-play-row">
@@ -110,6 +117,7 @@ export default function Home({
 }) {
   const [query, setQuery] = useState('');
   const [showCreate, setShowCreate] = useState(false);
+  const [showCreateFolder, setShowCreateFolder] = useState(false);
   const [recentWorlds, setRecentWorlds] = useState(null);
   const [recentServers, setRecentServers] = useState(null);
   const [showRecent, setShowRecent] = useState(true);
@@ -236,8 +244,11 @@ export default function Home({
 
       <div className="page-header" style={{ marginTop: 34 }}>
         <h2 className="section-heading" style={{ margin: 0 }}>Библиотека</h2>
-        <div style={{ display: 'flex', gap: 10 }}>
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
           <ImportPackButton onImportPackFile={onImportPackFile} onImportInstance={onImportInstance} />
+          <button className="btn" onClick={() => setShowCreateFolder(true)}>
+            <FolderPlusIcon width={16} height={16} /> Новая папка
+          </button>
           <button className="btn btn-primary" onClick={() => setShowCreate(true)}>
             <PlusIcon width={16} height={16} /> Создать сборку
           </button>
@@ -316,6 +327,16 @@ export default function Home({
           onCreated={(instance) => {
             setShowCreate(false);
             onInstanceCreated(instance);
+          }}
+        />
+      )}
+
+      {showCreateFolder && (
+        <CreateFolderModal
+          onClose={() => setShowCreateFolder(false)}
+          onCreated={(folder) => {
+            setShowCreateFolder(false);
+            setFolders((prev) => [...prev, folder]);
           }}
         />
       )}

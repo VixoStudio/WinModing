@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import FolderIconEditor from './FolderIconEditor.jsx';
 
 export default function CreateFolderModal({ instanceA, instanceB, onClose, onCreated }) {
@@ -11,6 +11,18 @@ export default function CreateFolderModal({ instanceA, instanceB, onClose, onCre
   const locked = busy || iconBusy;
   const close = locked ? undefined : onClose;
   const title = merging ? 'Объединить в папку' : 'Новая папка';
+
+  useEffect(() => {
+    if (locked) return undefined;
+    function onKey(e) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [locked, onClose]);
 
   async function handleCreate(e) {
     e.preventDefault();

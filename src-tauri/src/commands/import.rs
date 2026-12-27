@@ -14,7 +14,10 @@ use crate::state::AppState;
 use super::slug_id;
 
 fn normalized_launcher(launcher: &str) -> String {
-    launcher.trim().to_ascii_lowercase().replace([' ', '_', '-'], "")
+    launcher
+        .trim()
+        .to_ascii_lowercase()
+        .replace([' ', '_', '-'], "")
 }
 
 fn env_path(var: &str) -> Option<PathBuf> {
@@ -30,8 +33,12 @@ pub fn default_launcher_path(launcher: &str) -> Option<PathBuf> {
     match normalized_launcher(launcher).as_str() {
         "multimc" => {
             let candidates = [
-                appdata.as_ref().map(|dir| dir.join("MultiMC").join("instances")),
-                local.as_ref().map(|dir| dir.join("MultiMC").join("instances")),
+                appdata
+                    .as_ref()
+                    .map(|dir| dir.join("MultiMC").join("instances")),
+                local
+                    .as_ref()
+                    .map(|dir| dir.join("MultiMC").join("instances")),
             ];
             candidates.into_iter().flatten().find(|path| path.is_dir())
         }
@@ -175,9 +182,16 @@ fn detect_curseforge(dir: &Path) -> Option<DetectedProfile> {
             .iter()
             .find(|entry| entry.get("primary").and_then(Value::as_bool) == Some(true))
             .or_else(|| entries.first());
-        if let Some(id) = primary.and_then(|entry| entry.get("id")).and_then(Value::as_str) {
+        if let Some(id) = primary
+            .and_then(|entry| entry.get("id"))
+            .and_then(Value::as_str)
+        {
             let (kind, version) = parse_loader_pair(id);
-            loader = if kind == "neo" { "neoforge".into() } else { kind };
+            loader = if kind == "neo" {
+                "neoforge".into()
+            } else {
+                kind
+            };
             loader_version = version;
         }
     }
@@ -193,7 +207,8 @@ fn detect_curseforge(dir: &Path) -> Option<DetectedProfile> {
 }
 
 fn detect_gdlauncher(dir: &Path) -> Option<DetectedProfile> {
-    let json = read_json(&dir.join("instance.json")).or_else(|| read_json(&dir.join("config.json")))?;
+    let json =
+        read_json(&dir.join("instance.json")).or_else(|| read_json(&dir.join("config.json")))?;
     let game_version = json
         .get("mcVersion")
         .or_else(|| json.get("gameVersion"))
@@ -215,7 +230,11 @@ fn detect_gdlauncher(dir: &Path) -> Option<DetectedProfile> {
                 .and_then(Value::as_str)
                 .unwrap_or("vanilla")
                 .to_ascii_lowercase();
-            loader = if kind == "neo" { "neoforge".into() } else { kind };
+            loader = if kind == "neo" {
+                "neoforge".into()
+            } else {
+                kind
+            };
             loader_version = map
                 .get("version")
                 .or_else(|| map.get("loaderVersion"))
@@ -243,7 +262,8 @@ fn detect_gdlauncher(dir: &Path) -> Option<DetectedProfile> {
 }
 
 fn detect_atlauncher(dir: &Path) -> Option<DetectedProfile> {
-    let json = read_json(&dir.join("instance.json")).or_else(|| read_json(&dir.join("Instance.json")))?;
+    let json =
+        read_json(&dir.join("instance.json")).or_else(|| read_json(&dir.join("Instance.json")))?;
     let game_version = json
         .get("version")
         .or_else(|| json.get("mcVersion"))
@@ -273,7 +293,11 @@ fn detect_atlauncher(dir: &Path) -> Option<DetectedProfile> {
                     .and_then(Value::as_str)
                     .unwrap_or("vanilla")
                     .to_ascii_lowercase();
-                loader = if kind == "neo" { "neoforge".into() } else { kind };
+                loader = if kind == "neo" {
+                    "neoforge".into()
+                } else {
+                    kind
+                };
                 loader_version = map
                     .get("version")
                     .and_then(Value::as_str)
@@ -343,7 +367,9 @@ fn copy_tree(source: &Path, dest: &Path, depth: usize) -> Result<(), LauncherErr
     for entry in fs::read_dir(source).map_err(|err| io_at(source, err))? {
         let Ok(entry) = entry else { continue };
         // Never follow symlinks or junctions into foreign folders while importing.
-        let Ok(file_type) = entry.file_type() else { continue };
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
         if file_type.is_symlink() {
             continue;
         }
@@ -560,7 +586,10 @@ fn scan_profiles(launcher: &str, base: &Path) -> Vec<ImportProfileInfo> {
 
 /// List profiles of another launcher with names, loader, Minecraft version and icon.
 #[tauri::command]
-pub fn import_scan(launcher: String, path: String) -> Result<Vec<ImportProfileInfo>, LauncherError> {
+pub fn import_scan(
+    launcher: String,
+    path: String,
+) -> Result<Vec<ImportProfileInfo>, LauncherError> {
     let base = PathBuf::from(path.trim());
     if !base.is_dir() {
         return Err(LauncherError::Message(format!(

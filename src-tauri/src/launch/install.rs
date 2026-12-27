@@ -409,7 +409,10 @@ pub fn safe_log_config_name(id: &str) -> String {
 
 /// Classifier keys for a library's natives jar. Old manifests map the OS name to
 /// a classifier (e.g. `windows -> natives-windows-64`) via `library.natives`.
-fn native_classifier_keys(library: &crate::launch::args::LibrarySpec, host: &HostEnv) -> Vec<String> {
+fn native_classifier_keys(
+    library: &crate::launch::args::LibrarySpec,
+    host: &HostEnv,
+) -> Vec<String> {
     let mut keys = Vec::new();
     if let Some(map) = &library.natives {
         if let Some(value) = map.get(host.os_name).and_then(|value| value.as_str()) {

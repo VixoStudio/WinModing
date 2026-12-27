@@ -160,14 +160,21 @@ export default function InterfaceTab({ settings, updateSetting, updateSettings }
 
   async function resetAppearance() {
     const text = iface === 'library'
-      ? 'Вернуть оформление по умолчанию? Тема, акцент, стекло, фон и размер вернутся к исходным. Выбранный интерфейс сохранится.'
+      ? 'Вернуть оформление по умолчанию? Тема, акцент, стекло, фон и размер вернутся к исходным. Выбранный интерфейс, аватар, элементы и разделы сохранятся.'
       : iface === 'play'
-        ? 'Сбросить оформление к значениям по умолчанию? Акцент, масштаб, плотность, анимации и фон за персонажем вернутся к исходным. Выбранный интерфейс сохранится.'
-        : 'Сбросить оформление к значениям по умолчанию? Акцент, масштаб, плотность, анимации и фон вернутся к исходным. Выбранный интерфейс сохранится.';
+        ? 'Сбросить оформление к значениям по умолчанию? Акцент, масштаб, плотность, анимации и фон за персонажем вернутся к исходным. Выбранный интерфейс, аватар и разделы сохранятся.'
+        : 'Сбросить оформление к значениям по умолчанию? Акцент, масштаб, плотность, анимации и фон вернутся к исходным. Выбранный интерфейс, аватар и разделы сохранятся.';
     if (!await wmConfirm(text)) return;
     window.api.appearance.clearBackground();
     window.api.appearance.clearSceneBackground();
-    updateSettings({ ...DEFAULT_APPEARANCE, homeLayout: iface, homeLayoutChosen: true, homeSceneFile: null });
+    updateSettings({
+      ...DEFAULT_APPEARANCE,
+      avatarMode: settings.avatarMode || DEFAULT_APPEARANCE.avatarMode,
+      homeLayout: iface,
+      homeLayoutChosen: true,
+      homeScene: true,
+      homeSceneFile: null,
+    });
   }
 
   const isLibrary = iface === 'library';

@@ -13,6 +13,7 @@ import { matchesBinding, DEFAULT_KEYBINDINGS } from './utils/keybind.js';
 import CommandPalette from './components/CommandPalette.jsx';
 import { usePresence } from './utils/usePresence.js';
 import DialogHost from './components/DialogHost.jsx';
+import VisualsPickerHost from './components/VisualsPicker.jsx';
 import InterfaceChoice from './components/InterfaceChoice.jsx';
 import { useAutoAnimate } from '@formkit/auto-animate/react';
 import { wmConfirm, wmAlert } from './utils/dialog.js';
@@ -63,7 +64,7 @@ async function runInstallCall(fn) {
 }
 
 const PAGE_TITLES = {
-  home: 'Главная', search: 'Поиск', modrinth: 'Modrinth', library: 'Библиотека', settings: 'Настройки', skins: 'Скины', screenshots: 'Скриншоты', project: 'Проект', schematics: 'Схематики', stats: 'Статистика',
+  home: 'Главная', search: 'Поиск', modrinth: 'Modrinth', library: 'Библиотека', settings: 'Настройки', skins: 'Скины', screenshots: 'Галерея', project: 'Проект', schematics: 'Схематики', stats: 'Статистика',
 };
 
 export default function App() {
@@ -301,7 +302,8 @@ export default function App() {
     function onKeyDown(e) {
       if (!matchesBinding(e, binding)) return;
       // The file/screenshot editors have their own Ctrl+F (find in file) — leave it to them.
-      if (document.querySelector('.shot-editor-overlay')) return;
+      // Пока открыто окно визуалов, палитра не нужна (она оказалась бы под ним и «съедала» Esc).
+      if (document.querySelector('.shot-editor-overlay') || document.querySelector('.vp-overlay')) return;
       e.preventDefault();
       setPaletteOpen((v) => !v);
     }
@@ -574,6 +576,13 @@ export default function App() {
         onOpenInstance={openInstance}
         onStopInstance={stopInstance}
         onRefresh={refreshAll}
+        showPageClose={ownChrome && current.page !== 'home' && current.page !== 'settings'}
+        onPageClose={() => navigate('home')}
+        showQuickNav={ownChrome && current.page !== 'home' && current.page !== 'settings'}
+        account={account}
+        avatarMode={settings?.avatarMode || 'skin'}
+        onOpenAccounts={() => setAccountsOpen(true)}
+        onOpenSettings={() => navigate('settings')}
       />
       {!ownChrome && (
         <Sidebar page={current.page === 'project' ? 'search' : current.page} onNavigate={navigate} account={account} onOpenAccounts={() => setAccountsOpen(true)} showBuilderTools={false} showStats={showStatsTab} showSearch={showSearchPage} avatarMode={settings?.avatarMode || 'skin'} />
@@ -673,7 +682,7 @@ export default function App() {
           />
         )}
         {current.page === 'settings' && (
-          <Settings account={account} onAccountChange={setAccount} onSettingsChange={setSettings} onNavigate={navigate} onOpenAccounts={() => setAccountsOpen(true)} />
+          <Settings account={account} instances={instances} onAccountChange={setAccount} onSettingsChange={setSettings} onNavigate={navigate} onOpenAccounts={() => setAccountsOpen(true)} />
         )}
         {current.page === 'skins' && (
           <Skins account={account} onAccountChange={setAccount} />
@@ -690,6 +699,7 @@ export default function App() {
       )}
 
       <DialogHost />
+      <VisualsPickerHost instances={instances} onOpenInstance={(id) => openInstance(id)} />
 
       {paletteOpen && (
         <CommandPalette

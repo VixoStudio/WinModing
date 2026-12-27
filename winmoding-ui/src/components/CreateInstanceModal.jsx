@@ -3,6 +3,9 @@ import Select, { LOADER_OPTIONS } from './Select.jsx';
 import IconBuilder from './IconBuilder.jsx';
 import IconFilePicker from './IconFilePicker.jsx';
 import { bakeIconPng, pushRecentIconConfig, randomIconPair } from '../utils/iconGenerator.js';
+import { installOptimizationMods, optimizationAvailable, optimizationListFor } from '../utils/optimize.js';
+import { wmAlert } from '../utils/dialog.js';
+import './settings-transfer.css';
 
 export default function CreateInstanceModal({ onClose, onCreated }) {
   const [manifest, setManifest] = useState(null);
@@ -17,7 +20,10 @@ export default function CreateInstanceModal({ onClose, onCreated }) {
   const [loaderError, setLoaderError] = useState(null); // why the list of loader versions did not load
   const [loaderLoading, setLoaderLoading] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [stage, setStage] = useState(null);
   const [error, setError] = useState(null);
+  const [preinstallMillida, setPreinstallMillida] = useState(true);
+  const [autoOptimize, setAutoOptimize] = useState(true);
   const [iconConfig, setIconConfig] = useState(() => randomIconPair());
   const [generatedIcon, setGeneratedIcon] = useState(null);
   const [draftIcon, setDraftIcon] = useState(null);
@@ -109,6 +115,24 @@ export default function CreateInstanceModal({ onClose, onCreated }) {
 
   const isHorizon = kind === 'horizon';
   const needsLoaderVersion = !isHorizon && loader !== 'vanilla';
+  const isVanilla = loader === 'vanilla';
+  const modSupported = !isHorizon && ['fabric', 'quilt', 'forge', 'neoforge'].includes(loader);
+  const millidaAvailable = modSupported && !!mcVersion && !/[a-zA-Z]/.test(mcVersion);
+  const optimizeAvailable = modSupported && optimizationAvailable(loader) && !!mcVersion;
+  // Блок предустановок показываем всегда в Minecraft Java: для Vanilla пункты видны, но выключены с подсказкой.
+  const showPreinstall = !isHorizon;
+  const millidaHint = millidaAvailable
+    ? 'Официальный мод Millida, а для Fabric/Quilt — и Fabric API. При первом выборе набора визуалы заработают сразу.'
+    : isVanilla
+      ? 'Доступно для Fabric, Quilt, Forge и NeoForge — выберите загрузчик модов.'
+      : !mcVersion
+        ? 'Сначала выберите версию Minecraft.'
+        : 'Недоступно для предварительных версий Minecraft';
+  const optimizeHint = optimizeAvailable
+    ? 'Sodium / Embeddium, Lithium, FerriteCore и другие главные моды FPS — под выбранную версию и загрузчик.'
+    : isVanilla
+      ? 'Доступно для Fabric, Quilt, Forge и NeoForge — выберите загрузчик модов.'
+      : 'Недоступно для выбранной версии';
 
   async function handleCreate() {
     setError(null);
@@ -116,6 +140,7 @@ export default function CreateInstanceModal({ onClose, onCreated }) {
     if (!isHorizon && !mcVersion) { setError('Выберите версию Minecraft'); return; }
     if (needsLoaderVersion && !loaderVersion) { setError('Выберите версию загрузчика'); return; }
     setBusy(true);
+    setStage('Создание сборки…');
     try {
       const game = isHorizon
         ? { loader: 'horizon' }
@@ -127,17 +152,52 @@ export default function CreateInstanceModal({ onClose, onCreated }) {
         ...game,
         iconToken,
       });
+      const warnings = [];
+      if (millidaAvailable && preinstallMillida) {
+        setStage('Установка мода Millida…');
+        try {
+          const modRes = await window.api.millidaMod?.install?.(instance.id);
+          if (!modRes?.ok) warnings.push('мод Millida: ' + (modRes?.error || 'не удалось установить'));
+        } catch (e) {
+          warnings.push('мод Millida: ' + (e?.message || e || 'не удалось установить'));
+        }
+      }
+      if (optimizeAvailable && autoOptimize) {
+        setStage('Установка модов оптимизации…');
+        try {
+          const names = new Map(optimizationListFor(loader).map((m) => [m.id, m.name]));
+          names.set('fabric-api', 'Fabric API');
+          const res = await installOptimizationMods(instance, {
+            onState: (id, state) => {
+              const label = names.get(id) || id;
+              if (state === 'search') setStage('Оптимизация: ' + label + ' — ищу версию…');
+              else if (state === 'install') setStage('Оптимизация: ' + label + ' — установка…');
+            },
+          });
+          const rows = Object.values(res.results || {});
+          const done = rows.filter((r) => r.state === 'done' || r.state === 'have').length;
+          const errors = rows.filter((r) => r.state === 'error');
+          if (errors.length) warnings.push('моды оптимизации: ' + errors.map((r) => r.name + ' — ' + r.error).join('; '));
+          else if (done === 0 && rows.length > 0) warnings.push('моды оптимизации: для этой версии не нашлось подходящих сборок');
+        } catch (e) {
+          warnings.push('моды оптимизации: ' + (e?.message || e || 'не удалось установить'));
+        }
+      }
       if (!draftIcon) pushRecentIconConfig(iconConfig);
+      if (warnings.length) {
+        await wmAlert('Сборка создана, но не всё удалось установить:\n• ' + warnings.join('\n• ') + '\n\nЭто можно повторить позже в разделе «Контент» сборки.');
+      }
       onCreated(instance);
     } catch (e) {
       setError(e.message);
     } finally {
       setBusy(false);
+      setStage(null);
     }
   }
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
+    <div className="modal-overlay" onClick={() => { if (!busy) onClose?.(); }}>
       <div className="modal create-modal" onClick={(e) => e.stopPropagation()}>
         <h2>Создать сборку</h2>
 
@@ -228,12 +288,44 @@ export default function CreateInstanceModal({ onClose, onCreated }) {
           </div>
         )}
 
+        {showPreinstall && (
+          <div className="field create-preinstall">
+            <label>Что установить сразу</label>
+            <label className={`create-opt ${millidaAvailable && preinstallMillida ? 'on' : ''} ${!millidaAvailable ? 'disabled' : ''}`}>
+              <input
+                type="checkbox"
+                className="switch small"
+                checked={millidaAvailable && preinstallMillida}
+                disabled={busy || !millidaAvailable}
+                onChange={(e) => setPreinstallMillida(e.target.checked)}
+              />
+              <span>
+                <b>Мод Millida (визуалы)</b>
+                <i>{millidaHint}</i>
+              </span>
+            </label>
+            <label className={`create-opt ${optimizeAvailable && autoOptimize ? 'on' : ''} ${!optimizeAvailable ? 'disabled' : ''}`}>
+              <input
+                type="checkbox"
+                className="switch small"
+                checked={optimizeAvailable && autoOptimize}
+                disabled={busy || !optimizeAvailable}
+                onChange={(e) => setAutoOptimize(e.target.checked)}
+              />
+              <span>
+                <b>Авто-оптимизация</b>
+                <i>{optimizeHint}</i>
+              </span>
+            </label>
+          </div>
+        )}
+
         {error && <div className="error-text">{error}</div>}
 
         <div className="modal-actions">
-          <button className="btn" onClick={onClose}>Отмена</button>
+          <button className="btn" onClick={onClose} disabled={busy}>Отмена</button>
           <button className="btn btn-primary" onClick={handleCreate} disabled={busy || iconBusy}>
-            {busy ? 'Создание…' : 'Создать'}
+            {busy ? (stage || 'Создание…') : 'Создать'}
           </button>
         </div>
       </div>

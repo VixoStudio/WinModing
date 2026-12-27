@@ -30,3 +30,15 @@ pub async fn delete_screenshot(
         .await
         .map_err(|err| LauncherError::Message(err.to_string()))?
 }
+
+#[tauri::command]
+pub async fn reveal_screenshot(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<bool, LauncherError> {
+    let paths = state.paths.clone();
+    drop(state);
+    tokio::task::spawn_blocking(move || gallery::reveal_screenshot(&paths, &path))
+        .await
+        .map_err(|err| LauncherError::Message(err.to_string()))?
+}

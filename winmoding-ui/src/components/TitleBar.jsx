@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ChevronLeft, ChevronRight,
-  MinimizeIcon, MaximizeIcon, CloseIcon, BoxIcon, StopIcon, PauseIcon, PlayIcon, RefreshIcon,
+  MinimizeIcon, MaximizeIcon, CloseIcon, BoxIcon, StopIcon, PauseIcon, PlayIcon, RefreshIcon, SettingsIcon,
 } from './Icons.jsx';
+import AccountFace from './AccountFace.jsx';
 import appIcon from '../assets/icon.png';
 import { installPercent, installLabel, isActiveInstall } from '../utils/installs.js';
 import { wmConfirm } from '../utils/dialog.js';
@@ -11,6 +12,8 @@ import { wmConfirm } from '../utils/dialog.js';
 export default function TitleBar({
   title, canGoBack, canGoForward, onBack, onForward, onRefresh,
   instances = [], runningIds, preparingIds, onOpenInstance, onStopInstance, installs = [], onDismissInstall, onControlInstall,
+  showPageClose = false, onPageClose,
+  showQuickNav = false, account = null, avatarMode = 'skin', onOpenAccounts, onOpenSettings,
 }) {
   const [, setMaximized] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -96,6 +99,18 @@ export default function TitleBar({
           <ChevronRight />
         </button>
         <span className="titlebar-title">{title}</span>
+        {showPageClose && (
+          <button
+            type="button"
+            className="titlebar-page-close"
+            onClick={onPageClose}
+            title="Закрыть страницу и вернуться на главную"
+            aria-label="Закрыть страницу"
+          >
+            <CloseIcon width={14} height={14} />
+            <span>Закрыть</span>
+          </button>
+        )}
       </div>
 
       <div className="titlebar-brand">
@@ -104,6 +119,28 @@ export default function TitleBar({
       </div>
 
       <div className="titlebar-right">
+        {showQuickNav && (
+          <div className="titlebar-quicknav">
+            <button
+              type="button"
+              className="titlebar-quick-btn titlebar-quick-account"
+              onClick={onOpenAccounts}
+              title={account ? `${account.name} — аккаунты` : 'Аккаунты'}
+              aria-label="Аккаунты"
+            >
+              <AccountFace account={account} size={24} iconSize={15} plain={avatarMode === 'classic'} />
+            </button>
+            <button
+              type="button"
+              className="titlebar-quick-btn"
+              onClick={onOpenSettings}
+              title="Настройки"
+              aria-label="Настройки"
+            >
+              <SettingsIcon width={17} height={17} />
+            </button>
+          </div>
+        )}
         {shownDownload && (
           <button className="titlebar-install" onClick={togglePopover} title={`${shownDownload.status === 'paused' ? 'На паузе' : 'Скачивается'}: ${shownDownload.title}`}>
             <span className="titlebar-install-icon">{shownDownload.icon ? <img src={shownDownload.icon} alt="" /> : <BoxIcon width={14} height={14} />}</span>

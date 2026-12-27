@@ -13,7 +13,7 @@ export default function Sidebar({
     search: { title: 'Поиск', Icon: SearchIcon, visible: showSearch },
     library: { title: 'Библиотека', Icon: LibraryIcon, visible: true },
     skins: { title: 'Скины', Icon: ShirtIcon, visible: true },
-    screenshots: { title: 'Скриншоты', Icon: CameraIcon, visible: true },
+    screenshots: { title: 'Галерея', Icon: CameraIcon, visible: true },
     stats: { title: 'Статистика', Icon: BarChartIcon, visible: showStats },
     schematics: { title: 'Схематики', Icon: LayersIcon, visible: showBuilderTools },
   };

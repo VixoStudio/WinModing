@@ -73,11 +73,7 @@ fn forge_coordinate(game_version: &str, version: &str) -> String {
 /// A line must be exact — the former `1.21.* -> "21."` rule also matched
 /// `21.11.*` (Minecraft 1.21.11) and offered it for 1.21.1.
 fn neoforge_prefix(game_version: &str) -> Option<String> {
-    let core = game_version
-        .trim()
-        .split(['-', '+', ' '])
-        .next()?
-        .trim();
+    let core = game_version.trim().split(['-', '+', ' ']).next()?.trim();
     let mut parts: Vec<u64> = Vec::new();
     for part in core.split('.') {
         if part.is_empty() || part.len() > 6 || !part.bytes().all(|b| b.is_ascii_digit()) {
@@ -98,7 +94,11 @@ fn neoforge_prefix(game_version: &str) -> Option<String> {
     }
     Some(format!(
         "{}.",
-        parts.iter().map(u64::to_string).collect::<Vec<_>>().join(".")
+        parts
+            .iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(".")
     ))
 }
 
@@ -133,11 +133,7 @@ fn version_key(value: &str) -> (Vec<u64>, bool) {
 }
 
 fn sort_versions_newest_first(versions: &mut Vec<String>) {
-    versions.sort_by(|a, b| {
-        version_key(b)
-            .cmp(&version_key(a))
-            .then_with(|| b.cmp(a))
-    });
+    versions.sort_by(|a, b| version_key(b).cmp(&version_key(a)).then_with(|| b.cmp(a)));
     versions.dedup();
 }
 
@@ -259,20 +255,30 @@ fn newest_choices(
 }
 
 async fn forge_choices(http: &HttpPool, game_version: &str) -> Result<Vec<Value>, LauncherError> {
-    let text = first_text(http, FORGE_MAVEN_METADATA_MIRRORS).await.ok_or_else(|| {
-        LauncherError::Message("Forge maven-metadata.json unavailable on all mirrors".into())
-    })?;
+    let text = first_text(http, FORGE_MAVEN_METADATA_MIRRORS)
+        .await
+        .ok_or_else(|| {
+            LauncherError::Message("Forge maven-metadata.json unavailable on all mirrors".into())
+        })?;
     let versions = parse_forge_versions(&text, game_version)?;
-    newest_choices(versions, "Forge", "forge", game_version, forge_installer_url)
+    newest_choices(
+        versions,
+        "Forge",
+        "forge",
+        game_version,
+        forge_installer_url,
+    )
 }
 
 async fn neoforge_choices(
     http: &HttpPool,
     game_version: &str,
 ) -> Result<Vec<Value>, LauncherError> {
-    let text = first_text(http, NEOFORGE_MAVEN_METADATA_MIRRORS).await.ok_or_else(|| {
-        LauncherError::Message("NeoForge maven-metadata.xml unavailable on all mirrors".into())
-    })?;
+    let text = first_text(http, NEOFORGE_MAVEN_METADATA_MIRRORS)
+        .await
+        .ok_or_else(|| {
+            LauncherError::Message("NeoForge maven-metadata.xml unavailable on all mirrors".into())
+        })?;
     let versions = parse_neoforge_versions(&text, game_version);
     newest_choices(
         versions,
@@ -440,10 +446,7 @@ fn find_generated_json(
             return Some((raw_name, json_path));
         }
         let modified = modified_unix(&json_path);
-        if newest
-            .as_ref()
-            .map_or(true, |(at, _, _)| modified > *at)
-        {
+        if newest.as_ref().map_or(true, |(at, _, _)| modified > *at) {
             newest = Some((modified, raw_name, json_path));
         }
     }
@@ -464,8 +467,8 @@ fn remove_stale_generated(instance_dir: &Path, loader: LoaderKind, expected: Opt
     };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-        let generated = name.contains(needle)
-            && !(loader == LoaderKind::Forge && name.contains("neoforge"));
+        let generated =
+            name.contains(needle) && !(loader == LoaderKind::Forge && name.contains("neoforge"));
         if !generated || expected.is_some_and(|id| id.eq_ignore_ascii_case(&name)) {
             continue;
         }
@@ -696,11 +699,10 @@ pub async fn ensure_installer(
     if json_path.is_file() {
         return Ok(version);
     }
-    let vanilla = read_json(&paths.version_json(game_version)).map_err(|_| {
-        LauncherError::MissingAssets {
+    let vanilla =
+        read_json(&paths.version_json(game_version)).map_err(|_| LauncherError::MissingAssets {
             detail: format!("Minecraft {game_version} is not installed"),
-        }
-    })?;
+        })?;
     let expected_id = expected_generated_id(loader, game_version, &version);
 
     // 3) The installer already finished but its result was never published.
@@ -722,12 +724,8 @@ pub async fn ensure_installer(
         .await
         .map_err(|err| io_at(&installer_dir, err))?;
     let safe = version.replace(['/', '\\', ':'], "_");
-    let installer_path = installer_dir.join(format!(
-        "{}-{}-{}.jar",
-        loader.as_str(),
-        safe,
-        game_version
-    ));
+    let installer_path =
+        installer_dir.join(format!("{}-{}-{}.jar", loader.as_str(), safe, game_version));
     if !installer_path.exists() {
         // Best-effort checksum via Maven .sha256 / .sha1 sidecars.
         let mut hash: Option<crate::domain::ContentHash> = None;
@@ -759,9 +757,16 @@ pub async fn ensure_installer(
             }
         }
         match hash {
-            Some(expected) => http.download_verified(&installer_url, &installer_path, &expected).await?,
+            Some(expected) => {
+                http.download_verified(&installer_url, &installer_path, &expected)
+                    .await?
+            }
             None => {
-                if http.download_to_direct(&installer_url, &installer_path).await.is_err() {
+                if http
+                    .download_to_direct(&installer_url, &installer_path)
+                    .await
+                    .is_err()
+                {
                     http.download_to(&installer_url, &installer_path).await?;
                 }
             }
@@ -850,7 +855,13 @@ pub async fn ensure_installer(
         return Err(LauncherError::Message(format!(
             "{} installer failed: {}",
             loader.as_str(),
-            tail.chars().rev().take(2500).collect::<String>().chars().rev().collect::<String>()
+            tail.chars()
+                .rev()
+                .take(2500)
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect::<String>()
         )));
     }
 
@@ -894,17 +905,15 @@ async fn publish_install(
 
 fn read_json(path: &Path) -> Result<Value, LauncherError> {
     let text = std::fs::read_to_string(path).map_err(|err| io_at(path, err))?;
-    serde_json::from_str(&text)
-        .map_err(|err| LauncherError::Message(format!("invalid version json {}: {err}", path.display())))
+    serde_json::from_str(&text).map_err(|err| {
+        LauncherError::Message(format!("invalid version json {}: {err}", path.display()))
+    })
 }
 
 /// Vanilla document + the installer's profile (`inheritsFrom` already resolved):
 /// libraries and arguments are appended, everything else is taken from the
 /// loader profile. A corrupt document is an error, never a panic.
-pub(crate) fn merge_json_values(
-    vanilla: &Value,
-    child: &Value,
-) -> Result<Value, LauncherError> {
+pub(crate) fn merge_json_values(vanilla: &Value, child: &Value) -> Result<Value, LauncherError> {
     if !vanilla.is_object() {
         return Err(LauncherError::CorruptVersion {
             reason: "version json is not an object".into(),
@@ -1018,14 +1027,19 @@ mod tests {
     fn merge_keeps_vanilla_logging_and_appends_libraries_and_arguments() {
         let merged = merge_json_values(&vanilla(), &profile()).unwrap();
         assert_eq!(
-            merged.pointer("/logging/client/file/id").and_then(Value::as_str),
+            merged
+                .pointer("/logging/client/file/id")
+                .and_then(Value::as_str),
             Some("client-1.12.xml")
         );
         assert_eq!(
             merged.pointer("/mainClass").and_then(Value::as_str),
             Some("cpw.mods.bootstraplauncher.BootstrapLauncher")
         );
-        assert_eq!(merged.pointer("/javaVersion/majorVersion"), Some(&Value::from(17)));
+        assert_eq!(
+            merged.pointer("/javaVersion/majorVersion"),
+            Some(&Value::from(17))
+        );
         let libs = merged["libraries"].as_array().unwrap();
         assert_eq!(libs.len(), 2, "duplicate coordinates are not repeated");
         let jvm = merged["arguments"]["jvm"].as_array().unwrap();
@@ -1102,11 +1116,11 @@ mod tests {
             parse_neoforge_versions(text, "1.21.1"),
             vec!["21.1.268", "21.1.9", "21.1.2-beta"]
         );
-        assert!(parse_neoforge_versions("<!DOCTYPE foo><version>21.1.268</version>", "1.21.1").is_empty());
-        assert_eq!(
-            parse_neoforge_versions(text, "1.21.11"),
-            vec!["21.11.48"]
+        assert!(
+            parse_neoforge_versions("<!DOCTYPE foo><version>21.1.268</version>", "1.21.1")
+                .is_empty()
         );
+        assert_eq!(parse_neoforge_versions(text, "1.21.11"), vec!["21.11.48"]);
     }
 
     #[test]
@@ -1143,15 +1157,14 @@ mod tests {
         assert_eq!(legacy_java_major("1.20.1"), 17);
         assert_eq!(legacy_java_major("1.20.5"), 21);
         assert_eq!(legacy_java_major("26.1"), 21);
-        assert_eq!(
-            vanilla()["javaVersion"]["majorVersion"].as_u64(),
-            Some(17)
-        );
+        assert_eq!(vanilla()["javaVersion"]["majorVersion"].as_u64(), Some(17));
     }
 
     #[test]
     fn processor_intermediates_are_not_published() {
-        assert!(is_processor_intermediate("client-1.20.1-20230612.114412-slim.jar"));
+        assert!(is_processor_intermediate(
+            "client-1.20.1-20230612.114412-slim.jar"
+        ));
         assert!(is_processor_intermediate(
             "client-1.20.1-20230612.114412-extra.jar.cache"
         ));
@@ -1161,7 +1174,9 @@ mod tests {
         assert!(!is_processor_intermediate(
             "client-1.20.1-20230612.114412-srg.jar"
         ));
-        assert!(!is_processor_intermediate("forge-1.20.1-47.4.32-client.jar"));
+        assert!(!is_processor_intermediate(
+            "forge-1.20.1-47.4.32-client.jar"
+        ));
     }
 
     #[test]
@@ -1169,7 +1184,9 @@ mod tests {
         let root = std::env::temp_dir().join(format!("wm-loader-{}", uuid::Uuid::new_v4()));
         let instance = root.join("instances/pack");
         let libs = root.join("meta/libraries");
-        let srg = PathBuf::from("net/minecraft/client/1.20.1-20230612.114412/client-1.20.1-20230612.114412-srg.jar");
+        let srg = PathBuf::from(
+            "net/minecraft/client/1.20.1-20230612.114412/client-1.20.1-20230612.114412-srg.jar",
+        );
         std::fs::create_dir_all(instance.join("libraries").join(&srg).parent().unwrap()).unwrap();
         std::fs::create_dir_all(instance.join("versions/neoforge-21.1.268")).unwrap();
         std::fs::write(instance.join("libraries").join(&srg), b"srg-jar").unwrap();
@@ -1240,15 +1257,18 @@ mod tests {
             .get(&(LoaderKind::Forge, "9.9.9".into()))
             .is_none();
         assert!(before);
+        cache.lock().unwrap().insert(
+            (LoaderKind::Forge, "9.9.9".into()),
+            (
+                Instant::now(),
+                Arc::new(vec![json!({"version": "1.20.1-47.4.32"})]),
+            ),
+        );
+        assert_eq!(cached_choices(LoaderKind::Forge, "9.9.9").unwrap().len(), 1);
+        assert!(cached_choices(LoaderKind::NeoForge, "9.9.9").is_none());
         cache
             .lock()
             .unwrap()
-            .insert(
-                (LoaderKind::Forge, "9.9.9".into()),
-                (Instant::now(), Arc::new(vec![json!({"version": "1.20.1-47.4.32"})])),
-            );
-        assert_eq!(cached_choices(LoaderKind::Forge, "9.9.9").unwrap().len(), 1);
-        assert!(cached_choices(LoaderKind::NeoForge, "9.9.9").is_none());
-        cache.lock().unwrap().remove(&(LoaderKind::Forge, "9.9.9".into()));
+            .remove(&(LoaderKind::Forge, "9.9.9".into()));
     }
 }

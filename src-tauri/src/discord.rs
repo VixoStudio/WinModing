@@ -189,7 +189,9 @@ impl IpcConnection {
             };
             let handshake = json!({ "v": 1, "client_id": client_id });
             if let Err(err) = write_frame(&mut stream, 0, &handshake) {
-                log_line(&format!("handshake write failed for client_id={client_id}: {err}"));
+                log_line(&format!(
+                    "handshake write failed for client_id={client_id}: {err}"
+                ));
                 continue;
             }
             match read_frame(&mut stream) {
@@ -292,12 +294,7 @@ fn activity_state(account: Option<&str>) -> String {
     format!("Аккаунт: {short}")
 }
 
-fn playing_activity(
-    instance: &str,
-    account: &str,
-    started: i64,
-    use_app_asset: bool,
-) -> Value {
+fn playing_activity(instance: &str, account: &str, started: i64, use_app_asset: bool) -> Value {
     let details: String = instance.trim().chars().take(128).collect();
     json!({
         "name": DISPLAY_NAME,
@@ -417,12 +414,7 @@ impl Rpc {
             self.account = Some(account.to_string());
         }
         self.playing = Some(info.clone());
-        let payload = playing_activity(
-            &info.instance,
-            account,
-            self.started,
-            self.use_app_icon(),
-        );
+        let payload = playing_activity(&info.instance, account, self.started, self.use_app_icon());
         let label = if account.is_empty() {
             format!("профиль {}", info.instance)
         } else {

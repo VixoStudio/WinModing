@@ -29,24 +29,82 @@
   color: #ffffff; text-shadow: 0 1px 2px rgba(4, 26, 12, 0.55);
 }
 .lset-title-icon {
-  flex: none; width: 26px; height: 26px; border-radius: 6px; display: grid; place-items: center;
+  flex: none; width: 28px; height: 28px; border-radius: 7px; display: grid; place-items: center; overflow: hidden;
   background: rgba(4, 26, 12, 0.35); border: 1px solid rgba(255, 255, 255, 0.34);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 1px 2px rgba(0, 0, 0, 0.28);
-  font-family: var(--font-display, inherit); font-size: 10px; font-weight: 900; letter-spacing: 0.02em; text-shadow: none;
 }
+.lset-title-icon img { width: 100%; height: 100%; object-fit: contain; display: block; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.35)); }
 .lset-title-text { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
 .lset-title-text b { font-family: var(--font-display, inherit); font-size: 14px; font-weight: 800; letter-spacing: 0.01em; }
 .lset-title-text span { font-size: 11px; font-weight: 600; color: rgba(255, 255, 255, 0.86); }
+.lset-back {
+  flex: none; width: 28px; height: 26px; padding: 0; border-radius: 6px; cursor: pointer;
+  display: grid; place-items: center; font: inherit; font-size: 16px; line-height: 1; font-weight: 800; color: #ffffff;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.24), rgba(255, 255, 255, 0.06));
+  border: 1px solid rgba(0, 0, 0, 0.3);
+  box-shadow: 0 2px 0 rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+  transition: filter .15s, transform .15s, box-shadow .12s;
+}
+.lset-back:hover { filter: brightness(1.16); transform: translateX(-2px); }
+.lset-back:active { transform: translateY(2px); box-shadow: 0 0 0 rgba(0, 0, 0, 0.28), inset 0 1px 3px rgba(0, 0, 0, 0.4); }
+.lset-back svg, .lset-title-x svg { display: block; pointer-events: none; }
 .lset-title-x {
   flex: none; width: 26px; height: 26px; padding: 0; border-radius: 6px; cursor: pointer;
   display: grid; place-items: center; font: inherit; font-size: 17px; line-height: 1; font-weight: 700; color: #ffffff;
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.26), rgba(255, 255, 255, 0.06));
   border: 1px solid rgba(0, 0, 0, 0.3);
   box-shadow: 0 2px 0 rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.32);
-  transition: filter .15s, transform .1s, box-shadow .12s;
+  transition: filter .15s, transform .2s, box-shadow .12s;
 }
-.lset-title-x:hover { filter: brightness(1.18); }
-.lset-title-x:active { transform: translateY(2px); box-shadow: 0 0 0 rgba(0, 0, 0, 0.28), inset 0 1px 3px rgba(0, 0, 0, 0.4); }
+.lset-title-x:hover { filter: brightness(1.18); transform: rotate(90deg) scale(1.06); }
+.lset-title-x:active { transform: rotate(90deg) translateY(1px); box-shadow: 0 0 0 rgba(0, 0, 0, 0.28), inset 0 1px 3px rgba(0, 0, 0, 0.4); }
+
+/* Меню разделов: каждая кнопка открывает только свой раздел */
+.lset-hub-head { display: flex; flex-direction: column; gap: 4px; margin: 2px 2px 4px; }
+.lset-hub-head h2 { margin: 0; font-family: var(--font-display, inherit); font-size: 19px; font-weight: 800; color: #f4fcf6; }
+.lset-hub-head span { font-size: 12px; line-height: 1.45; color: #b7d3c3; }
+.lset-hub-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.lset-hub-btn {
+  display: flex; align-items: center; gap: 12px; padding: 13px 14px; border-radius: 10px;
+  cursor: pointer; text-align: left; font: inherit; color: #f4fcf6; min-width: 0;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.11), rgba(255, 255, 255, 0.025));
+  box-shadow: 0 3px 0 rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  transition: transform .12s, border-color .15s, filter .15s, box-shadow .12s;
+}
+.lset-hub-btn:hover { filter: brightness(1.12); border-color: var(--accent-light); transform: translateY(-1px); }
+.lset-hub-btn:active { transform: translateY(2px); box-shadow: 0 0 0 rgba(0, 0, 0, 0.32), inset 0 1px 3px rgba(0, 0, 0, 0.4); }
+.lset-hub-icon {
+  flex: none; width: 42px; height: 42px; border-radius: 12px; display: grid; place-items: center;
+  background: rgba(var(--accent-rgb, 111, 194, 76), 0.15);
+  border: 1px solid rgba(var(--accent-rgb, 111, 194, 76), 0.42);
+  color: #c9f5a7;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 4px 12px rgba(0, 0, 0, 0.18);
+  transition: background .15s, border-color .15s, color .15s;
+}
+.lset-hub-btn:hover .lset-hub-icon { background: rgba(var(--accent-rgb, 111, 194, 76), 0.24); border-color: var(--accent-light); color: #e2ffd0; }
+.lset-hub-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.lset-hub-text b { font-family: var(--font-display, inherit); font-size: 14px; font-weight: 800; color: #f4fcf6; }
+.lset-hub-text span { font-size: 11.5px; line-height: 1.4; color: #b7d3c3; }
+.lset-hub-arrow { flex: none; font-size: 20px; font-weight: 700; line-height: 1; color: #c4f29d; }
+
+/* Визуалы */
+.lset-pills-wrap { flex-wrap: wrap; }
+.lset-vis-current {
+  display: flex; align-items: center; gap: 12px; margin: 12px 0 2px; padding: 10px 12px;
+  border-radius: 8px; background: rgba(4, 14, 9, 0.45); border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.3); min-height: 60px;
+}
+.lset-vis-rig { flex: none; width: auto; height: 58px; object-fit: contain; filter: drop-shadow(0 5px 9px rgba(0, 0, 0, 0.35)); }
+.lset-vis-current b { display: block; font-size: 13px; font-weight: 800; color: #f4fcf6; }
+.lset-vis-current span { display: block; margin-top: 2px; font-size: 11.5px; line-height: 1.4; color: #b7d3c3; }
+.lset-hint code {
+  padding: 1px 5px; border-radius: 4px; background: #06140d; border: 1px solid rgba(255, 255, 255, 0.16);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; color: #d7ecdd;
+}
+@media (max-width: 860px) {
+  .lset-hub-grid { grid-template-columns: 1fr; }
+}
 
 /* ── Панель вкладок ── */
 .lset-toolbar {
@@ -320,11 +378,12 @@
 /* О программе */
 .lset-about { display: flex; align-items: center; gap: 12px; padding: 4px 0 6px; }
 .lset-about-logo {
-  flex: none; width: 48px; height: 48px; border-radius: 9px; display: grid; place-items: center;
-  background: linear-gradient(180deg, #8bd85f 0%, #5fb43e 55%, #4d9e34 100%); color: #04200f;
-  border: 1px solid #2f6c22; font-family: var(--font-display, inherit); font-size: 18px; font-weight: 800;
-  box-shadow: 0 3px 0 #2f6c22, inset 0 1px 0 rgba(255, 255, 255, 0.42);
+  flex: none; width: 50px; height: 50px; border-radius: 10px; display: grid; place-items: center; overflow: hidden;
+  background: linear-gradient(180deg, rgba(139, 216, 95, 0.35) 0%, rgba(77, 158, 52, 0.25) 100%);
+  border: 1px solid rgba(169, 229, 132, 0.5);
+  box-shadow: 0 3px 0 rgba(47, 108, 34, 0.8), inset 0 1px 0 rgba(255, 255, 255, 0.3);
 }
+.lset-about-logo img { width: 100%; height: 100%; object-fit: contain; display: block; }
 .lset-about-name { font-family: var(--font-display, inherit); font-size: 16px; font-weight: 800; }
 .lset-about-ver { margin-top: 1px; font-size: 11.5px; font-weight: 700; color: #c4f29d; }
 .lset-path {

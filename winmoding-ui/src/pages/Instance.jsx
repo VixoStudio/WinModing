@@ -2,7 +2,7 @@ import ProjectPage from '../components/ProjectPage.jsx';
 import ErrorBoundary from '../components/ErrorBoundary.jsx';
 import { useEffect, useRef, useState } from 'react';
 import {
-  BoxIcon, PlayIcon, StopIcon, FolderIcon, TrashIcon, GearIcon, MoreVerticalIcon, PauseIcon, CloseIcon, RefreshIcon, CheckIcon, ChevronDownIcon,
+  BoxIcon, PlayIcon, StopIcon, FolderIcon, TrashIcon, GearIcon, MoreVerticalIcon, PauseIcon, CloseIcon, RefreshIcon, CheckIcon, ChevronDownIcon, StarIcon, SwapIcon,
 } from '../components/Icons.jsx';
 import AccountFace from '../components/AccountFace.jsx';
 import { installPercent, installLabel, isActiveInstall } from '../utils/installs.js';
@@ -12,6 +12,7 @@ import FilesTab from '../components/FilesTab.jsx';
 import WorldsTab from '../components/WorldsTab.jsx';
 import LogTab from '../components/LogTab.jsx';
 import InstanceSettingsModal from '../components/InstanceSettingsModal.jsx';
+import SettingsTransferModal from '../components/SettingsTransferModal.jsx';
 import ProjectFinder from '../components/ProjectFinder.jsx';
 import CrashPanel from '../components/CrashPanel.jsx';
 import { formatDuration, formatRelativeDate } from '../api/modrinth.js';
@@ -22,6 +23,7 @@ import {
   createLogBuffer, pushLog, mergeInitialLog, resetLog, logSnapshot,
 } from '../utils/logBuffer.js';
 import { wmConfirm, wmAlert } from '../utils/dialog.js';
+import { openVisualsPicker } from '../utils/visualsPreset.js';
 
 const LOG_FLUSH_MS = 150; // как часто накопленные строки журнала попадают на экран
 
@@ -104,7 +106,20 @@ export default function Instance({
   const [accounts, setAccounts] = useState([]);
   const [pickedAccounts, setPickedAccounts] = useState(null);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  useEffect(() => {
+    if (!menuOpen && !accountMenuOpen) return undefined;
+    function onKey(e) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setMenuOpen(false);
+        setAccountMenuOpen(false);
+      }
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [menuOpen, accountMenuOpen]);
   const [showSettings, setShowSettings] = useState(!!initialShowSettings);
+  const [transferOpen, setTransferOpen] = useState(false);
   const [finding, setFinding] = useState(false);
   const [viewProject, setViewProject] = useState(null); // { platform, projectId, type } — a project page opened from the content list
 
@@ -426,6 +441,13 @@ export default function Instance({
               )}
             </div>
           )}
+          <button
+            className="btn"
+            title="Визуалы мода Millida для этой сборки"
+            onClick={() => openVisualsPicker({ instanceId: instance.id, name: instance.name, mcVersion: instance.mcVersion })}
+          >
+            <StarIcon width={16} height={16} /> Визуалы
+          </button>
           <button className="btn btn-icon" title="Настройки сборки" onClick={() => setShowSettings(true)}>
             <GearIcon width={18} height={18} />
           </button>
@@ -437,8 +459,12 @@ export default function Instance({
               <>
                 <div style={{ position: 'fixed', inset: 0, zIndex: 59 }} onClick={() => setMenuOpen(false)} />
                 <div className="modal" style={{
-                  position: 'absolute', top: 44, right: 0, width: 200, padding: 6, zIndex: 60,
+                  position: 'absolute', top: 44, right: 0, width: 220, padding: 6, zIndex: 60,
                 }}>
+                  <button className="tab-bar-btn" style={{ width: '100%', justifyContent: 'flex-start' }}
+                    onClick={() => { setMenuOpen(false); setTransferOpen(true); }}>
+                    <SwapIcon width={16} height={16} /> Перенос настроек
+                  </button>
                   <button className="tab-bar-btn" style={{ width: '100%', justifyContent: 'flex-start' }}
                     onClick={async () => {
                       setMenuOpen(false);
@@ -542,7 +568,12 @@ export default function Instance({
           onInstallChanged={onRenamed}
           onDeleted={onDeleted}
           onDuplicated={onDuplicated}
+          onOpenTransfer={() => { setShowSettings(false); setTransferOpen(true); }}
         />
+      )}
+
+      {transferOpen && (
+        <SettingsTransferModal instance={instance} onClose={() => setTransferOpen(false)} />
       )}
     </div>
   );

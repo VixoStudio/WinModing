@@ -7,8 +7,10 @@ import CreateInstanceModal from '../components/CreateInstanceModal.jsx';
 import ImportPackButton from '../components/ImportPackButton.jsx';
 import {
   PlayIcon, StopIcon, BoxIcon, PlusIcon, SettingsIcon, FolderIcon, TerminalIcon,
-  SearchIcon, CameraIcon, BarChartIcon, ShirtIcon, GlobeIcon,
+  SearchIcon, CameraIcon, BarChartIcon, ShirtIcon, StarIcon, LibraryIcon, ModrinthIcon,
+  ServerIcon, GlobeIcon,
 } from '../components/Icons.jsx';
+import { openVisualsPicker } from '../utils/visualsPreset.js';
 import { formatDuration, formatRelativeDate } from '../api/modrinth.js';
 import { stageLabel, stagePercent } from '../utils/launchStages.js';
 import logoPng from '../assets/logo.png';
@@ -58,12 +60,52 @@ export default function HomeLegacy({
   const [showCreate, setShowCreate] = useState(false);
   const [chosenId, setChosenId] = useState(readLast);
   const [pickedByHand, setPickedByHand] = useState(false);
+  const [recent, setRecent] = useState([]);
   const listRef = useRef(null);
 
+  // Недавние миры и серверы (как в «Библиотеке» и «Игровом»), с учётом настройки «Недавние».
+  useEffect(() => {
+    let alive = true;
+    if (settings?.showRecent === false) { setRecent([]); return () => { alive = false; }; }
+    window.api.recents?.worlds?.()
+      .then((res) => {
+        if (!alive) return;
+        const worlds = (Array.isArray(res) ? res : (res?.ok ? res.items : [])) || [];
+        return window.api.recents?.servers?.().then((sres) => {
+          if (!alive) return;
+          const servers = ((Array.isArray(sres) ? sres : (sres?.ok ? sres.items : [])) || []).slice(0, 2);
+          setRecent([...worlds.map((w) => ({ ...w, kind: 'world' })), ...servers.map((s) => ({ ...s, kind: 'server' }))].slice(0, 3));
+        });
+      })
+      .catch(() => { if (alive) setRecent([]); });
+    return () => { alive = false; };
+  }, [settings?.showRecent]);
+
+  function playRecent(item) {
+    const quickPlay = item.kind === 'world'
+      ? { type: 'world', target: item.folderName }
+      : { type: 'server', target: item.address };
+    onOpenInstance(item.instanceId, item.canQuickPlay ? quickPlay : null);
+  }
+
+  function clearRecent() {
+    for (const r of recent || []) {
+      if (r.kind === 'world') window.api.recents?.dismiss?.('world', r.instanceId, r.folderName);
+      else if (r.kind === 'server') window.api.recents?.dismiss?.('server', r.instanceId, r.address);
+    }
+    setRecent([]);
+  }
+
+  const [query, setQuery] = useState('');
   const sorted = useMemo(
     () => [...instances].sort((a, b) => (b.lastPlayed || 0) - (a.lastPlayed || 0) || (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0)),
     [instances],
   );
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return sorted;
+    return sorted.filter((i) => `${i.name} ${describe(i)}`.toLowerCase().includes(q));
+  }, [sorted, query]);
   const picked = sorted.find((i) => i.id === chosenId) || sorted[0] || null;
   const runningList = useMemo(
     () => sorted.filter((i) => runningIds?.has(i.id)),
@@ -201,6 +243,33 @@ export default function HomeLegacy({
                 )}
                 {crashed && <div className="lg-crash">Прошлый запуск завершился с ошибкой</div>}
 
+                {recent.length > 0 && (
+                  <div className="lg-recent">
+                    <div className="lg-recent-head">
+                      <div className="lg-recent-title">Недавние</div>
+                      <button type="button" className="lg-recent-clear" onClick={clearRecent}>Очистить</button>
+                    </div>
+                    {recent.map((r) => (
+                      <button
+                        key={`${r.kind}:${r.instanceId}:${r.folderName || r.address || ''}`}
+                        type="button"
+                        className="lg-recent-row"
+                        onClick={() => playRecent(r)}
+                        title={r.kind === 'server' ? 'Подключиться к серверу' : 'Продолжить в мире'}
+                      >
+                        <span className="lg-recent-icon">
+                          {r.icon ? <img src={r.icon} alt="" draggable={false} /> : r.kind === 'server' ? <ServerIcon width={14} height={14} /> : <GlobeIcon width={14} height={14} />}
+                        </span>
+                        <span className="lg-recent-body">
+                          <b>{r.kind === 'server' ? r.name : r.levelName}</b>
+                          <i>{r.instanceName}{r.kind === 'server' && r.reachable ? ` · ${r.online ?? '?'}/${r.max ?? '?'} онлайн` : ''}</i>
+                        </span>
+                        <PlayIcon width={13} height={13} />
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 <button
                   type="button"
                   className={`lg-play-btn ${running ? 'stop' : ''}`}
@@ -223,11 +292,25 @@ export default function HomeLegacy({
                       <button type="button" className="lg-link-btn" onClick={() => openInstance(current)}>
                         <BoxIcon width={15} height={15} /> Сборка
                       </button>
+                      <button
+                        type="button" className="lg-link-btn"
+                        onClick={() => openVisualsPicker({ instanceId: current.id, name: current.name, mcVersion: current.mcVersion })}
+                        title="Визуалы мода Millida"
+                      >
+                        <StarIcon width={15} height={15} /> Визуалы
+                      </button>
                     </>
                   ) : (
                     <>
                       <button type="button" className="lg-link-btn" onClick={() => openInstance(current)}>
                         <BoxIcon width={15} height={15} /> Открыть сборку
+                      </button>
+                      <button
+                        type="button" className="lg-link-btn"
+                        onClick={() => openVisualsPicker({ instanceId: current.id, name: current.name, mcVersion: current.mcVersion })}
+                        title="Визуалы мода Millida"
+                      >
+                        <StarIcon width={15} height={15} /> Визуалы
                       </button>
                       <button type="button" className="lg-link-btn" onClick={() => onOpenInstance(current.id, null, true)}>
                         <SettingsIcon width={15} height={15} /> Настройки
@@ -298,8 +381,18 @@ export default function HomeLegacy({
               </div>
             ) : (
               <>
+                <div className="lg-lib-search">
+                  <SearchIcon width={14} height={14} />
+                  <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Поиск сборок…" />
+                </div>
+                {filtered.length === 0 ? (
+                  <div className="lg-lib-empty">
+                    <b>Ничего не найдено</b>
+                    <span>Попробуйте изменить запрос или название сборки.</span>
+                  </div>
+                ) : (
                 <div className="lg-build-list" ref={listRef}>
-                  {sorted.map((inst) => {
+                  {filtered.map((inst) => {
                     const active = current && current.id === inst.id;
                     const isRunning = runningIds?.has(inst.id);
                     return (
@@ -325,6 +418,7 @@ export default function HomeLegacy({
                     );
                   })}
                 </div>
+                )}
                 <div className="lg-lib-foot">
                   <button type="button" className="lg-foot-link" onClick={() => onOpenInstance(current?.id)} disabled={!current}>
                     Открыть выбранную
@@ -340,12 +434,12 @@ export default function HomeLegacy({
 
         <footer className="lg-taskbar">
           <nav className="lg-nav" aria-label="Разделы">
-            <button type="button" onClick={() => onNavigate('library')}><GlobeIcon width={15} height={15} /> Библиотека</button>
-            {showSearch && <button type="button" onClick={() => onNavigate('search')}><SearchIcon width={15} height={15} /> Поиск</button>}
-            <button type="button" onClick={() => onNavigate('skins')}><ShirtIcon width={15} height={15} /> Гардероб</button>
-            <button type="button" onClick={() => onNavigate('screenshots')}><CameraIcon width={15} height={15} /> Скриншоты</button>
-            {showStats && <button type="button" onClick={() => onNavigate('stats')}><BarChartIcon width={15} height={15} /> Статистика</button>}
-            <button type="button" onClick={() => onNavigate('modrinth')}>Modrinth</button>
+            <button type="button" onClick={() => onNavigate('library')}><LibraryIcon width={16} height={16} /> Библиотека</button>
+            {showSearch && <button type="button" onClick={() => onNavigate('search')}><SearchIcon width={16} height={16} /> Поиск</button>}
+            <button type="button" onClick={() => onNavigate('skins')}><ShirtIcon width={16} height={16} /> Гардероб</button>
+            <button type="button" onClick={() => onNavigate('screenshots')}><CameraIcon width={16} height={16} /> Галерея</button>
+            {showStats && <button type="button" onClick={() => onNavigate('stats')}><BarChartIcon width={16} height={16} /> Статистика</button>}
+            <button type="button" onClick={() => onNavigate('modrinth')}><ModrinthIcon width={16} height={16} /> Modrinth</button>
           </nav>
           <span className="lg-taskbar-info">
             {instances.length > 0

@@ -201,10 +201,12 @@ html[data-style="liquid"] .window-controls button.close-btn:hover { background: 
 .icon-btn.accent, .icon-btn.danger { color: var(--wm-text-2); }
 
 /* Tabs / segmented controls. */
-.pill-tabs, html[data-style="liquid"] .pill-tabs {
+.pill-tabs {
   display: inline-flex; gap: 2px; padding: 3px; border-radius: 10px;
   background: var(--wm-surface-1); border: 1px solid var(--wm-line);
 }
+/* В liquid-стиле контейнер — капсула, как и его кнопки (liquid-glass.css). */
+html[data-style="liquid"] .pill-tabs { border-radius: 999px; }
 .pill-tab, html[data-style="liquid"] .pill-tab {
   height: 32px; padding: 0 12px; border-radius: 7px; border: none; background: transparent !important;
   color: var(--wm-text-2) !important; font-size: 12.5px; font-weight: 500; box-shadow: none !important;

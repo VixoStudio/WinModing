@@ -1,9 +1,21 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import FolderIconEditor from './FolderIconEditor.jsx';
 
 export default function FolderSettingsModal({ folder, onClose, onUpdated }) {
   const [busy, setBusy] = useState(false);
   const close = busy ? undefined : onClose;
+
+  useEffect(() => {
+    if (busy) return undefined;
+    function onKey(e) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [busy, onClose]);
 
   return (
     <div className="modal-overlay" onClick={close}>

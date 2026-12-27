@@ -146,10 +146,9 @@ pub async fn wm_instance_size(
     let root = state.paths.instance_dir(&id);
     drop(state);
     // A full profile walk takes seconds on a large instance: never on the UI thread.
-    let (bytes, mods, mods_disabled) =
-        tokio::task::spawn_blocking(move || sum_instance_dir(&root))
-            .await
-            .map_err(|err| LauncherError::Message(err.to_string()))?;
+    let (bytes, mods, mods_disabled) = tokio::task::spawn_blocking(move || sum_instance_dir(&root))
+        .await
+        .map_err(|err| LauncherError::Message(err.to_string()))?;
     let value = serde_json::json!({
         "ok": true,
         "bytes": bytes,
@@ -279,7 +278,9 @@ fn list_dir(target: &Path) -> Result<Vec<serde_json::Value>, LauncherError> {
         }));
     }
     out.sort_by(|a, b| {
-        let dir = |item: &serde_json::Value| item.get("kind").and_then(|v| v.as_str()) == Some("directory");
+        let dir = |item: &serde_json::Value| {
+            item.get("kind").and_then(|v| v.as_str()) == Some("directory")
+        };
         dir(b).cmp(&dir(a)).then_with(|| {
             a.get("name")
                 .and_then(|v| v.as_str())
@@ -379,7 +380,10 @@ fn same_folder(a: &Path, b: &Path) -> bool {
 /// Wallpapers and scene pictures live directly in the launcher root, but the
 /// user must be able to remove them ("Убрать фон" / "Убрать сцену").
 fn is_ui_appearance_file(target: &Path) -> bool {
-    let Some(name) = target.file_name().map(|value| value.to_string_lossy().to_lowercase()) else {
+    let Some(name) = target
+        .file_name()
+        .map(|value| value.to_string_lossy().to_lowercase())
+    else {
         return false;
     };
     ["ui-background.", "ui-scene."]
@@ -403,9 +407,9 @@ fn valid_file_name(name: &str) -> bool {
         && name.len() <= 255
         && name != "."
         && name != ".."
-        && !name
-            .chars()
-            .any(|ch| ch.is_control() || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        && !name.chars().any(|ch| {
+            ch.is_control() || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
         && !name.ends_with([' ', '.'])
 }
 
@@ -484,10 +488,7 @@ pub async fn wm_rename(
 }
 
 #[tauri::command]
-pub async fn wm_remove(
-    state: State<'_, AppState>,
-    path: String,
-) -> Result<bool, LauncherError> {
+pub async fn wm_remove(state: State<'_, AppState>, path: String) -> Result<bool, LauncherError> {
     let root = state.paths.root.clone();
     let instances = state.paths.instances.clone();
     let target = safe_under(&root, Path::new(&path))?;
@@ -498,7 +499,8 @@ pub async fn wm_remove(
     }
     drop(state);
     run_blocking(move || {
-        let meta = std::fs::symlink_metadata(&target).map_err(|err| crate::error::io_at(&target, err))?;
+        let meta =
+            std::fs::symlink_metadata(&target).map_err(|err| crate::error::io_at(&target, err))?;
         let file_type = meta.file_type();
         // A junction or symlink is removed itself, never what it points to.
         let result = if file_type.is_symlink() {
@@ -663,7 +665,8 @@ pub async fn wm_copy_dir(
     let instances = state.paths.instances.clone();
     let source = safe_under(&root, Path::new(&path))?;
     let dest = safe_under(&root, Path::new(&new_path))?;
-    if is_launcher_owned(&source, &root, &instances) || is_launcher_owned(&dest, &root, &instances) {
+    if is_launcher_owned(&source, &root, &instances) || is_launcher_owned(&dest, &root, &instances)
+    {
         return Err(LauncherError::Message(
             "this folder belongs to the launcher and cannot be copied".into(),
         ));
@@ -758,7 +761,11 @@ fn list_worlds(saves: &Path) -> Result<Vec<WorldEntry>, LauncherError> {
         });
     }
     // Most recently played first: the Overview offers it as "continue".
-    out.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.name.cmp(&b.name)));
+    out.sort_by(|a, b| {
+        b.modified
+            .cmp(&a.modified)
+            .then_with(|| a.name.cmp(&b.name))
+    });
     Ok(out)
 }
 

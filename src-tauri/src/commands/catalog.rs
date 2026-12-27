@@ -61,7 +61,9 @@ pub async fn export_modpack(
     let paths = state.paths.clone();
     let version = version.unwrap_or_else(|| "1.0.0".into());
     let description = description.unwrap_or_default();
-    let name = name.filter(|value| !value.trim().is_empty()).unwrap_or_else(|| record.name.clone());
+    let name = name
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| record.name.clone());
     tokio::task::spawn_blocking(move || {
         crate::content::export_profile_mrpack(
             &paths,
@@ -152,8 +154,11 @@ pub async fn save_catalog_download(
 pub async fn purge_cache(state: State<'_, AppState>) -> Result<(), LauncherError> {
     let cache = state.cache.clone();
     let media = state.paths.root.join("media-cache");
+    let millida_mods = state.paths.root.join("cache").join("millida-mod");
     drop(state);
     let _ = tokio::fs::remove_dir_all(&media).await;
+    let _ = tokio::fs::remove_dir_all(&millida_mods).await;
+    super::millida_mod::invalidate_manifest_cache();
     cache.clear_api_cache().await
 }
 

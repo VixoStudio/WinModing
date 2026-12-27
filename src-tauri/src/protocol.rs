@@ -112,21 +112,19 @@ const TRUSTED_DOWNLOAD_HOSTS: &[&str] = &[
 /// RF catalog/file relay. Path-locked so other hosts on this domain
 /// never become a download source.
 pub fn is_millida_relay(url: &reqwest::Url) -> bool {
-    url.host_str()
-        .is_some_and(|host| {
-            host.eq_ignore_ascii_case("api.millida.net")
-                || host.eq_ignore_ascii_case("api.millida.trade")
-        })
-        && {
-            let path = url.path();
-            path.starts_with("/v2/launcher/dl")
+    url.host_str().is_some_and(|host| {
+        host.eq_ignore_ascii_case("api.millida.net")
+            || host.eq_ignore_ascii_case("api.millida.trade")
+    }) && {
+        let path = url.path();
+        path.starts_with("/v2/launcher/dl")
                 || path.starts_with("/v2/launcher/mr")
                 || path.starts_with("/v2/launcher/cf")
                 || path.starts_with("/v2/heads/")
                 // Public server recommendations (no auth); path-locked like launcher relays.
                 || path == "/v2/rating/servers"
                 || path.starts_with("/v2/rating/servers/")
-        }
+    }
 }
 
 pub fn assert_trusted_https(url: &str) -> Result<(), LauncherError> {

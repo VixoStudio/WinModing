@@ -161,7 +161,9 @@ fn pick_icon_value(value: &serde_json::Value) -> Option<String> {
         serde_json::Value::Object(map) => {
             let mut entries: Vec<(&String, &serde_json::Value)> = map.iter().collect();
             entries.sort_by_key(|(key, _)| std::cmp::Reverse(key.parse::<u32>().unwrap_or(0)));
-            entries.into_iter().find_map(|(_, item)| pick_icon_value(item))
+            entries
+                .into_iter()
+                .find_map(|(_, item)| pick_icon_value(item))
         }
         _ => None,
     }
@@ -224,10 +226,7 @@ fn toml_logo_file(text: &str) -> Option<String> {
             raw
         }
         .trim();
-        if !value.is_empty()
-            && !value.starts_with("http://")
-            && !value.starts_with("https://")
-        {
+        if !value.is_empty() && !value.starts_with("http://") && !value.starts_with("https://") {
             return Some(value.to_string());
         }
     }
@@ -284,14 +283,8 @@ fn discover_mod_icon_path(zip: &mut zip::ZipArchive<File>) -> Option<String> {
     None
 }
 
-fn zip_icon_bytes(
-    zip: &mut zip::ZipArchive<File>,
-    icon_path: &str,
-) -> Option<(Vec<u8>, String)> {
-    let cleaned = icon_path
-        .trim()
-        .trim_start_matches('/')
-        .replace('\\', "/");
+fn zip_icon_bytes(zip: &mut zip::ZipArchive<File>, icon_path: &str) -> Option<(Vec<u8>, String)> {
+    let cleaned = icon_path.trim().trim_start_matches('/').replace('\\', "/");
     if cleaned.is_empty() || cleaned.contains("..") {
         return None;
     }
@@ -306,7 +299,11 @@ fn zip_icon_bytes(
     // Some jars differ in letter case between metadata and entry name.
     let lower = cleaned.to_ascii_lowercase();
     let names: Vec<String> = (0..zip.len())
-        .filter_map(|index| zip.by_index(index).ok().map(|entry| entry.name().to_string()))
+        .filter_map(|index| {
+            zip.by_index(index)
+                .ok()
+                .map(|entry| entry.name().to_string())
+        })
         .collect();
     let actual = names
         .into_iter()

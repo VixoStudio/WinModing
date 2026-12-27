@@ -323,16 +323,11 @@ pub fn is_native_coordinate(name: &str) -> bool {
 /// architecture must be checked from the classifier name (otherwise x86/arm64
 /// DLLs overwrite x64 ones when natives are extracted).
 pub fn native_matches_arch(name: &str, arch: &str) -> bool {
-    let classifier = name
-        .rsplit(':')
-        .next()
-        .unwrap_or(name)
-        .to_ascii_lowercase();
+    let classifier = name.rsplit(':').next().unwrap_or(name).to_ascii_lowercase();
     let is_arm64 = classifier.contains("arm64") || classifier.contains("aarch64");
     let is_arm32 = classifier.contains("arm32");
-    let is_x86 = classifier.ends_with("-x86")
-        || classifier.ends_with("-32")
-        || classifier.contains("-x86-");
+    let is_x86 =
+        classifier.ends_with("-x86") || classifier.ends_with("-32") || classifier.contains("-x86-");
     let is_x64 = classifier.ends_with("-64")
         || classifier.ends_with("-x64")
         || classifier.contains("x86_64");
@@ -592,7 +587,9 @@ mod tests {
 
     #[test]
     fn native_classifiers_are_filtered_by_architecture() {
-        assert!(is_native_coordinate("org.lwjgl:lwjgl:3.3.3:natives-windows"));
+        assert!(is_native_coordinate(
+            "org.lwjgl:lwjgl:3.3.3:natives-windows"
+        ));
         assert!(native_matches_arch(
             "org.lwjgl:lwjgl:3.3.3:natives-windows",
             "x86_64"

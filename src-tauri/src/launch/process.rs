@@ -1,4 +1,4 @@
-﻿use std::collections::HashMap;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -97,9 +97,10 @@ impl RunningGames {
     /// True when at least one live process is running for this profile.
     pub fn contains(&self, instance_id: &str) -> bool {
         let mut state = self.lock();
-        state.children.get_mut(instance_id).is_some_and(|children| {
-            children.iter_mut().any(|entry| entry.is_running())
-        })
+        state
+            .children
+            .get_mut(instance_id)
+            .is_some_and(|children| children.iter_mut().any(|entry| entry.is_running()))
     }
 
     /// Number of live processes for this profile.
@@ -277,7 +278,8 @@ fn cmd_mentions_dir(cmd: &str, needle: &str) -> bool {
         let end = start + needle.len();
         // Non-ASCII bytes belong to a longer name too (e.g. Cyrillic suffix):
         // only ASCII separators count as a path boundary.
-        let boundary = |b: u8| b < 0x80 && !b.is_ascii_alphanumeric() && !matches!(b, b'_' | b'-' | b'.');
+        let boundary =
+            |b: u8| b < 0x80 && !b.is_ascii_alphanumeric() && !matches!(b, b'_' | b'-' | b'.');
         let before_ok = start == 0 || boundary(bytes[start - 1]);
         let after_ok = end >= bytes.len() || boundary(bytes[end]);
         if before_ok && after_ok {
@@ -377,7 +379,9 @@ pub fn find_running_instances(
         .map(|(id, dir)| {
             (
                 id.clone(),
-                dir.to_string_lossy().replace('/', "\\").to_ascii_lowercase(),
+                dir.to_string_lossy()
+                    .replace('/', "\\")
+                    .to_ascii_lowercase(),
             )
         })
         .filter(|(_, needle)| !needle.is_empty())
@@ -530,7 +534,8 @@ mod tests {
         assert!(cmd_mentions_dir(&cmd_survival, survival));
         let cmd_natives = format!("javaw.exe -Djava.library.path={survival}\\natives\\abc");
         assert!(cmd_mentions_dir(&cmd_natives, survival));
-        let cmd_other = r"javaw.exe --gameDir c:\users\admin\appdata\local\winmoding\instances\survival2";
+        let cmd_other =
+            r"javaw.exe --gameDir c:\users\admin\appdata\local\winmoding\instances\survival2";
         assert!(!cmd_mentions_dir(cmd_other, survival));
         let cmd_cyr = "javaw.exe --gameDir c:\\users\\admin\\appdata\\local\\winmoding\\instances\\survivalтест";
         assert!(!cmd_mentions_dir(cmd_cyr, survival));

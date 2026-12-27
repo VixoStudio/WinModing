@@ -1,6 +1,6 @@
 // Настройки интерфейса «Лаунчер» — третий, полностью самостоятельный стиль:
-// окно-панель с заголовком, панель инструментов-вкладок, группы-рамки
-// (fieldset) и объёмные зелёные кнопки в духе классического лаунчера.
+// окно с заголовком и меню из объёмных кнопок; каждая кнопка открывает только свой
+// раздел (без общей панели вкладок), внутри — группы-рамки (fieldset) и ретро-контролы.
 import { useEffect, useRef, useState } from 'react';
 import { ACCENT_PRESETS } from '../utils/accent.js';
 import { DEFAULT_APPEARANCE, interfaceOf } from '../utils/theme.js';
@@ -8,26 +8,60 @@ import { wmConfirm } from '../utils/dialog.js';
 import { ORDER_RESET_EVENT } from '../utils/useOrder.js';
 import { DEFAULT_KEYBINDINGS } from '../utils/keybind.js';
 import { MEM_STEP, MEM_FLOOR, formatMb } from '../utils/memory.js';
+import { PRESET_META, modInstallLabel, modStatusLine, presetCaption, presetTitle, useMillidaMod, useVisualsTarget } from '../utils/visualsPreset.js';
 import GcPicker from '../components/GcPicker.jsx';
 import AccountFace from '../components/AccountFace.jsx';
 import { Slider, KeybindRecorder } from '../components/SettingsControls.jsx';
 import HomePreview from '../components/HomePreview.jsx';
 import { INTERFACE_CHOICES } from '../components/InterfaceChoice.jsx';
 import {
-  UserIcon, PaletteIcon, SettingsIcon, RefreshIcon, InfoIcon, LogOutIcon, CheckIcon,
+  UserIcon, PaletteIcon, SettingsIcon, RefreshIcon, InfoIcon, LogOutIcon, CheckIcon, StarIcon,
+  ChevronLeft, CloseIcon,
 } from '../components/Icons.jsx';
+import logoPng from '../assets/logo.png';
 import './settings-legacy.css';
 
-const TABS = [
-  { id: 'interface', label: 'Интерфейс', Icon: PaletteIcon },
-  { id: 'account', label: 'Аккаунт', Icon: UserIcon },
-  { id: 'game', label: 'Игра и Java', Icon: SettingsIcon },
-  { id: 'cloud', label: 'Облачная статистика', Icon: RefreshIcon },
-  { id: 'about', label: 'О лаунчере', Icon: InfoIcon },
+const SECTIONS = [
+  {
+    id: 'interface',
+    label: 'Интерфейс и оформление',
+    desc: 'Выбор интерфейса, акцент, размер, плотность, анимации, аватар, разделы и клавиши.',
+    Icon: PaletteIcon,
+  },
+  {
+    id: 'account',
+    label: 'Аккаунт',
+    desc: 'Активный аккаунт, управление аккаунтами и активность в Discord.',
+    Icon: UserIcon,
+  },
+  {
+    id: 'game',
+    label: 'Игра и Java',
+    desc: 'Java, оперативная память, сборщик мусора, аргументы JVM и производительность.',
+    Icon: SettingsIcon,
+  },
+  {
+    id: 'visuals',
+    label: 'Визуалы',
+    desc: 'Наборы визуалов мода Millida для сборки: PvP 1.8.9, Кристаллы, Анархии и визуалы.',
+    Icon: StarIcon,
+  },
+  {
+    id: 'cloud',
+    label: 'Облачная статистика',
+    desc: 'Синхронизация игровых сессий по почте и кодовому слову.',
+    Icon: RefreshIcon,
+  },
+  {
+    id: 'about',
+    label: 'О лаунчере',
+    desc: 'Версия WinModing, папка лаунчера и открытие папки.',
+    Icon: InfoIcon,
+  },
 ];
 const DENSITIES = [['compact', 'Компактный'], ['normal', 'Обычный'], ['roomy', 'Просторный']];
 const SECTION_FLAGS = [
-  ['showRecent', 'Недавние миры и серверы', 'Блок «Недавние» на экране «Библиотека».', true],
+  ['showRecent', 'Недавние миры и серверы', 'Блок «Недавние» на главном экране.', true],
   ['showSearchPage', 'Страница «Поиск»', 'Поиск сборок и модов на Modrinth и CurseForge.', true],
   ['showStatsTab', 'Вкладка «Статистика»', 'Время в игре, график по дням и календарь активности.', true],
 ];
@@ -64,9 +98,9 @@ export default function LegacySettings(ctx) {
     account, accountTypeLabel, settings, updateSetting, updateSettings, onOpenAccounts, onNavigate, handleLogout,
     javaStatus, totalMem, memCap, memDraft, setMemDraft, commitMemory,
     googleAcc, googleEmail, setGoogleEmail, googleSecret, setGoogleSecret, googleBusy, googleMsg, loginGoogle, runGoogleSync, logoutGoogle,
-    appVersion, appDir,
+    appVersion, appDir, instances = [],
   } = ctx;
-  const [tab, setTab] = useState('interface');
+  const [view, setView] = useState('hub');
   const iface = interfaceOf(settings);
   // Смена интерфейса применяется только кнопкой «Применить интерфейс».
   const [pendingIface, setPendingIface] = useState(iface);
@@ -74,6 +108,8 @@ export default function LegacySettings(ctx) {
   const accent = settings.accentColor || 'green';
   const accentName = accent === 'custom' ? 'Свой цвет' : (ACCENT_PRESETS.find((p) => p.id === accent)?.name || 'Изумруд');
   const colorTimer = useRef(null);
+  const visuals = useVisualsTarget(instances);
+  const millidaMod = useMillidaMod(visuals.target?.id, view === 'visuals');
   useEffect(() => () => clearTimeout(colorTimer.current), []);
 
   function pickCustomColor(hex) {
@@ -89,38 +125,63 @@ export default function LegacySettings(ctx) {
     window.dispatchEvent(new Event(ORDER_RESET_EVENT));
   }
   async function resetAppearance() {
-    if (!await wmConfirm('Сбросить акцент, масштаб, плотность, анимации и фон к значениям по умолчанию? Интерфейс «Лаунчер» сохранится.')) return;
+    if (!await wmConfirm('Сбросить акцент, масштаб, плотность, анимации и фон к значениям по умолчанию? Интерфейс «Лаунчер», аватар и разделы сохранятся.')) return;
     window.api.appearance.clearBackground?.();
     window.api.appearance.clearSceneBackground?.();
-    updateSettings({ ...DEFAULT_APPEARANCE, homeLayout: iface, homeLayoutChosen: true, homeSceneFile: null });
+    updateSettings({
+      ...DEFAULT_APPEARANCE,
+      avatarMode: settings.avatarMode || DEFAULT_APPEARANCE.avatarMode,
+      homeLayout: iface,
+      homeLayoutChosen: true,
+      homeScene: true,
+      homeSceneFile: null,
+    });
   }
+  const activeSection = SECTIONS.find((s) => s.id === view) || null;
 
   return (
     <div className="lset-root">
       <div className="lset-window">
         <div className="lset-titlebar">
-          <span className="lset-title-icon">WM</span>
+          <span className="lset-title-icon"><img src={logoPng} alt="" draggable={false} /></span>
           <div className="lset-title-text">
-            <b>Настройки</b>
-            <span>WinModing · интерфейс «Лаунчер»</span>
+            <b>{activeSection ? activeSection.label : 'Настройки'}</b>
+            <span>{activeSection ? 'WinModing · Лаунчер · раздел настроек' : 'WinModing · интерфейс «Лаунчер»'}</span>
           </div>
-          <button type="button" className="lset-title-x" aria-label="На главную" title="На главную" onClick={() => onNavigate?.('home')}>×</button>
-        </div>
-
-        <div className="lset-toolbar" role="tablist" aria-label="Разделы настроек">
-          {TABS.map(({ id, label, Icon }) => (
+          {activeSection && (
             <button
-              key={id} type="button" role="tab" aria-selected={tab === id}
-              className={`lset-tool ${tab === id ? 'active' : ''}`}
-              onClick={() => setTab(id)}
-            >
-              <Icon width={15} height={15} /><span>{label}</span>
-            </button>
-          ))}
+              type="button" className="lset-back"
+              onClick={() => setView('hub')}
+              title="Назад ко всем настройкам" aria-label="Назад ко всем настройкам"
+            ><ChevronLeft width={17} height={17} aria-hidden="true" /></button>
+          )}
+          <button
+            type="button" className="lset-title-x"
+            onClick={() => onNavigate?.('home')}
+            aria-label="Закрыть настройки" title="Закрыть настройки"
+          ><CloseIcon width={15} height={15} aria-hidden="true" /></button>
         </div>
 
         <div className="lset-body">
-          {tab === 'interface' && (
+          {view === 'hub' && (
+            <div className="lset-pane">
+              <div className="lset-hub-head">
+                <h2>Что открыть?</h2>
+                <span>Каждая кнопка открывает только свой раздел — как отдельное окно. Назад — стрелкой в заголовке, закрыть — крестиком.</span>
+              </div>
+              <div className="lset-hub-grid">
+                {SECTIONS.map(({ id, label, desc, Icon }) => (
+                  <button key={id} type="button" className="lset-hub-btn" onClick={() => setView(id)}>
+                    <span className="lset-hub-icon"><Icon width={20} height={20} /></span>
+                    <span className="lset-hub-text"><b>{label}</b><span>{desc}</span></span>
+                    <span className="lset-hub-arrow" aria-hidden="true">›</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {view === 'interface' && (
             <div className="lset-pane">
               <fieldset className="lset-group">
                 <legend className="lset-legend">Интерфейс лаунчера</legend>
@@ -224,7 +285,7 @@ export default function LegacySettings(ctx) {
                   <fieldset className="lset-group">
                     <legend className="lset-legend">Порядок и клавиши</legend>
                     <div className="lset-row">
-                      <div className="lset-row-text"><b>Порядок вкладок</b><span>Иконки в боковом меню и вкладки внутри сборки можно перетаскивать.</span></div>
+                      <div className="lset-row-text"><b>Порядок вкладок</b><span>Иконки в меню «Библиотеки» и вкладки внутри сборки можно перетаскивать.</span></div>
                       <button type="button" className="lset-btn" onClick={resetOrder}>Сбросить</button>
                     </div>
                     <div className="lset-row">
@@ -240,7 +301,7 @@ export default function LegacySettings(ctx) {
                   <fieldset className="lset-group lset-group-danger">
                     <legend className="lset-legend">Сброс оформления</legend>
                     <div className="lset-row">
-                      <div className="lset-row-text"><b>Вернуть исходный вид</b><span>Акцент, масштаб, плотность, анимации и фон вернутся к значениям по умолчанию. Интерфейс «Лаунчер» сохранится.</span></div>
+                      <div className="lset-row-text"><b>Вернуть исходный вид</b><span>Акцент, масштаб, плотность, анимации и фон вернутся к значениям по умолчанию. Интерфейс «Лаунчер», аватар и разделы сохранятся.</span></div>
                       <button type="button" className="lset-btn" onClick={resetAppearance}>Сбросить</button>
                     </div>
                   </fieldset>
@@ -249,7 +310,7 @@ export default function LegacySettings(ctx) {
             </div>
           )}
 
-          {tab === 'account' && (
+          {view === 'account' && (
             <div className="lset-pane lset-pane-narrow">
               <fieldset className="lset-group">
                 <legend className="lset-legend">Активный аккаунт</legend>
@@ -283,7 +344,7 @@ export default function LegacySettings(ctx) {
             </div>
           )}
 
-          {tab === 'game' && (
+          {view === 'game' && (
             <div className="lset-pane">
               <div className="lset-cols">
                 <div className="lset-col">
@@ -333,7 +394,70 @@ export default function LegacySettings(ctx) {
             </div>
           )}
 
-          {tab === 'cloud' && (
+          {view === 'visuals' && (
+            <div className="lset-pane lset-pane-narrow">
+              <fieldset className="lset-group">
+                <legend className="lset-legend">Визуалы мода Millida</legend>
+                <div className="lset-hint">
+                  Набор визуалов хранится у каждой сборки отдельно. Визуалы работают через официальный мод Millida: лаунчер сам скачает и установит его в сборку
+                  (Fabric, Quilt, Forge или NeoForge), а для Fabric/Quilt — и Fabric API, если его ещё нет; перед следующим запуском в папку сборки попадёт файл
+                  <code> config/millida-preset.json</code>; мод прочитает его один раз, применит набор в игре и удалит файл.
+                </div>
+                {visuals.instances.length === 0 ? (
+                  <div className="lset-note">Сборок пока нет — создайте сборку, чтобы выбрать для неё визуалы.</div>
+                ) : (
+                  <>
+                    <div className="lset-label lset-label-gap">Сборка</div>
+                    <div className="lset-pills lset-pills-wrap">
+                      {visuals.instances.map((i) => (
+                        <button
+                          key={i.id} type="button"
+                          className={`lset-pill ${visuals.target?.id === i.id ? 'active' : ''}`}
+                          onClick={() => visuals.setTarget(i.id)}
+                        >{i.name} · {i.mcVersion}</button>
+                      ))}
+                    </div>
+                    <div className="lset-vis-current">
+                      {visuals.chosen ? (
+                        <>
+                          <img className="lset-vis-rig" src={PRESET_META[visuals.chosen].rig} alt="" draggable={false} />
+                          <div>
+                            <b>{presetTitle(visuals.chosen)}</b>
+                            <span>{presetCaption(visuals.chosen)}{visuals.pending ? ' · запишется при следующем запуске сборки' : ''}</span>
+                          </div>
+                        </>
+                      ) : (
+                        <span className="lset-hint">Для «{visuals.target?.name}» набор ещё не выбран — мод использует свои обычные визуалы.</span>
+                      )}
+                    </div>
+                    <div className="lset-row">
+                      <div className="lset-row-text"><b>Мод Millida</b><span>{modStatusLine(millidaMod)}</span></div>
+                      {millidaMod.error ? (
+                        <button type="button" className="lset-btn" onClick={() => millidaMod.retry()}>Повторить</button>
+                      ) : millidaMod.status?.supported && !millidaMod.status.fresh ? (
+                        <button
+                          type="button" className="lset-btn lset-btn-primary" disabled={millidaMod.installing}
+                          onClick={() => millidaMod.install().catch(() => {})}
+                        >
+                          {millidaMod.installing ? 'Загрузка…' : modInstallLabel(millidaMod.status)}
+                        </button>
+                      ) : null}
+                    </div>
+                    <div className="lset-btn-row">
+                      <button type="button" className="lset-btn lset-btn-primary" onClick={visuals.open}>
+                        <StarIcon width={15} height={15} /> Открыть визуалы
+                      </button>
+                      {visuals.chosen && (
+                        <button type="button" className="lset-btn" onClick={visuals.reset}>Сбросить выбор</button>
+                      )}
+                    </div>
+                  </>
+                )}
+              </fieldset>
+            </div>
+          )}
+
+          {view === 'cloud' && (
             <div className="lset-pane lset-pane-narrow">
               <fieldset className="lset-group">
                 <legend className="lset-legend">Облачная статистика</legend>
@@ -380,12 +504,12 @@ export default function LegacySettings(ctx) {
             </div>
           )}
 
-          {tab === 'about' && (
+          {view === 'about' && (
             <div className="lset-pane lset-pane-narrow">
               <fieldset className="lset-group">
                 <legend className="lset-legend">О лаунчере</legend>
                 <div className="lset-about">
-                  <div className="lset-about-logo">WM</div>
+                  <div className="lset-about-logo"><img src={logoPng} alt="" draggable={false} /></div>
                   <div>
                     <b className="lset-about-name">WinModing</b>
                     <div className="lset-about-ver">Версия {appVersion || '…'} · интерфейс «Лаунчер»</div>
@@ -407,7 +531,9 @@ export default function LegacySettings(ctx) {
 
         <div className="lset-statusbar">
           <span className="lset-status-dot" />
-          <span className="lset-status-text">Изменения сохраняются сразу</span>
+          <span className="lset-status-text">
+            {view === 'hub' ? 'Выберите раздел — откроется только он' : 'Изменения сохраняются сразу'}
+          </span>
           <button type="button" className="lset-btn lset-btn-primary lset-status-go" onClick={() => onNavigate?.('home')}>← На главную</button>
         </div>
       </div>

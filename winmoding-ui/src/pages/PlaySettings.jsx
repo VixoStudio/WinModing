@@ -1,6 +1,6 @@
-// Настройки интерфейса «Игровой» — собственный игровой стиль:
-// горизонтальные вкладки-пилюли, широкое окно-панель над ночной сценой,
-// дашборд из двух колонок с акцентом-орбами и карточками.
+// Настройки интерфейса «Игровой» — собственный игровой стиль без единого окна с вкладками:
+// сначала меню из крупных кнопок-разделов, каждая кнопка открывает только свой раздел.
+// Внутри раздела — дашборд из карточек, акцент-орбы и мятные кнопки.
 import { useEffect, useRef, useState } from 'react';
 import { ACCENT_PRESETS } from '../utils/accent.js';
 import { DEFAULT_APPEARANCE, interfaceOf } from '../utils/theme.js';
@@ -8,26 +8,60 @@ import { wmConfirm } from '../utils/dialog.js';
 import { ORDER_RESET_EVENT } from '../utils/useOrder.js';
 import { DEFAULT_KEYBINDINGS } from '../utils/keybind.js';
 import { MEM_STEP, MEM_FLOOR, formatMb } from '../utils/memory.js';
+import { PRESET_META, modInstallLabel, modStatusLine, presetCaption, presetTitle, useMillidaMod, useVisualsTarget } from '../utils/visualsPreset.js';
 import GcPicker from '../components/GcPicker.jsx';
 import AccountFace from '../components/AccountFace.jsx';
 import { Slider, KeybindRecorder } from '../components/SettingsControls.jsx';
 import HomePreview from '../components/HomePreview.jsx';
 import { INTERFACE_CHOICES } from '../components/InterfaceChoice.jsx';
+import logoPng from '../assets/logo.png';
 import {
   UserIcon, PaletteIcon, SettingsIcon, RefreshIcon, InfoIcon, LogOutIcon, CheckIcon,
+  StarIcon, CloseIcon, ChevronLeft, ChevronRight,
 } from '../components/Icons.jsx';
 import './settings-play.css';
 
-const TABS = [
-  { id: 'interface', label: 'Интерфейс', Icon: PaletteIcon },
-  { id: 'account', label: 'Аккаунт', Icon: UserIcon },
-  { id: 'game', label: 'Игра и Java', Icon: SettingsIcon },
-  { id: 'cloud', label: 'Облако', Icon: RefreshIcon },
-  { id: 'about', label: 'О программе', Icon: InfoIcon },
+const SECTIONS = [
+  {
+    id: 'interface',
+    label: 'Интерфейс и оформление',
+    desc: 'Выбор интерфейса, акцент, масштаб, фон за персонажем, аватар, разделы, клавиши и сброс.',
+    Icon: PaletteIcon,
+  },
+  {
+    id: 'account',
+    label: 'Аккаунт',
+    desc: 'Активный аккаунт, управление аккаунтами и показ активности в Discord.',
+    Icon: UserIcon,
+  },
+  {
+    id: 'game',
+    label: 'Игра и Java',
+    desc: 'Путь к Java, оперативная память, сборщик мусора, JVM-аргументы и производительность.',
+    Icon: SettingsIcon,
+  },
+  {
+    id: 'visuals',
+    label: 'Визуалы',
+    desc: 'Наборы визуалов мода Millida для выбранной сборки: PvP 1.8.9, Кристаллы, Анархии и визуалы.',
+    Icon: StarIcon,
+  },
+  {
+    id: 'cloud',
+    label: 'Облачная статистика',
+    desc: 'Синхронизация игровых сессий по почте и кодовому слову между устройствами.',
+    Icon: RefreshIcon,
+  },
+  {
+    id: 'about',
+    label: 'О лаунчере',
+    desc: 'Версия лаунчера, папка сборок и открытие папки лаунчера.',
+    Icon: InfoIcon,
+  },
 ];
 const DENSITIES = [['compact', 'Компактный'], ['normal', 'Обычный'], ['roomy', 'Просторный']];
 const SHOW_FLAGS = [
-  ['showRecent', 'Недавние миры', 'Блок «Недавние» на экране «Библиотека»'],
+  ['showRecent', 'Недавние миры и серверы', 'Блок «Недавние» на главном экране.'],
   ['showSearchPage', 'Страница «Поиск»', 'Поиск сборок и модов'],
   ['showStatsTab', 'Статистика', 'Время в игре и график'],
 ];
@@ -42,15 +76,17 @@ export default function PlaySettings(ctx) {
     account, accountTypeLabel, settings, updateSetting, updateSettings, onOpenAccounts, onNavigate, handleLogout,
     javaStatus, totalMem, memCap, memDraft, setMemDraft, commitMemory,
     googleAcc, googleEmail, setGoogleEmail, googleSecret, setGoogleSecret, googleBusy, googleMsg, loginGoogle, runGoogleSync, logoutGoogle,
-    appVersion, appDir,
+    appVersion, appDir, instances = [],
   } = ctx;
-  const [tab, setTab] = useState('interface');
+  const [view, setView] = useState('hub');
   const iface = interfaceOf(settings);
   // Смена интерфейса применяется только кнопкой «Применить интерфейс».
   const [pendingIface, setPendingIface] = useState(iface);
   useEffect(() => { setPendingIface(iface); }, [iface]);
   const accent = settings.accentColor || 'green';
   const accentName = accent === 'custom' ? 'Свой цвет' : (ACCENT_PRESETS.find((p) => p.id === accent)?.name || 'Изумруд');
+  const visuals = useVisualsTarget(instances);
+  const millidaMod = useMillidaMod(visuals.target?.id, view === 'visuals');
 
   const [scenePreview, setScenePreview] = useState(null);
   const [sceneError, setSceneError] = useState(null);
@@ -89,13 +125,21 @@ export default function PlaySettings(ctx) {
     window.dispatchEvent(new Event(ORDER_RESET_EVENT));
   }
   async function resetAppearance() {
-    if (!await wmConfirm('Сбросить акцент, масштаб, плотность, анимации и фон за персонажем к значениям по умолчанию? Игровой интерфейс сохранится.')) return;
+    if (!await wmConfirm('Сбросить акцент, масштаб, плотность, анимации и фон за персонажем к значениям по умолчанию? Интерфейс «Игровой», аватар и разделы сохранятся.')) return;
     window.api.appearance.clearBackground?.();
     window.api.appearance.clearSceneBackground?.();
-    updateSettings({ ...DEFAULT_APPEARANCE, homeLayout: iface, homeLayoutChosen: true, homeSceneFile: null });
+    updateSettings({
+      ...DEFAULT_APPEARANCE,
+      avatarMode: settings.avatarMode || DEFAULT_APPEARANCE.avatarMode,
+      homeLayout: iface,
+      homeLayoutChosen: true,
+      homeScene: true,
+      homeSceneFile: null,
+    });
   }
   // Как в InterfaceTab: «Время игры» и «Кнопка „Играть“» включены по умолчанию, «Вес сборки» — выключен.
   const showFlag = (key) => (key === 'showInstanceWeight' ? !!settings[key] : settings[key] !== false);
+  const activeSection = SECTIONS.find((s) => s.id === view) || null;
 
   return (
     <div className="ps-root">
@@ -103,24 +147,57 @@ export default function PlaySettings(ctx) {
         <header className="ps-top">
           <div className="ps-title-wrap">
             <span className="ps-kicker"><span className="ps-kicker-dot" />WinModing · Игровой</span>
-            <h1>Настройки</h1>
-            <p>Игровой профиль лаунчера: ночная сцена, мятное стекло и быстрые переключатели.</p>
+            <h1>{activeSection ? activeSection.label : 'Настройки'}</h1>
+            <p>
+              {activeSection
+                ? activeSection.desc
+                : 'Игровой профиль лаунчера: ночная сцена, мятное стекло и разделы, которые открываются кнопками.'}
+            </p>
           </div>
-          <nav className="ps-tabs" role="tablist" aria-label="Разделы настроек">
-            {TABS.map(({ id, label, Icon }) => (
-              <button
-                key={id} type="button" role="tab" aria-selected={tab === id}
-                className={`ps-tab ${tab === id ? 'active' : ''}`}
-                onClick={() => setTab(id)}
-              >
-                <Icon width={16} height={16} /><span>{label}</span>
-              </button>
-            ))}
-          </nav>
+          <button
+            type="button"
+            className="ps-close"
+            onClick={() => onNavigate?.('home')}
+            title="Закрыть настройки"
+            aria-label="Закрыть настройки"
+          >
+            <CloseIcon width={20} height={20} />
+          </button>
         </header>
 
         <div className="ps-content">
-          {tab === 'interface' && (
+          {view === 'hub' && (
+            <div className="ps-pane">
+              <div className="ps-hub-head">
+                <h2>Куда пойти?</h2>
+                <span>Каждая кнопка открывает только свой раздел. Вернуться к этому списку можно в любой момент.</span>
+              </div>
+              <div className="ps-hub-grid">
+                {SECTIONS.map(({ id, label, desc, Icon }) => (
+                  <button key={id} type="button" className="ps-hub-btn" onClick={() => setView(id)}>
+                    <span className="ps-hub-icon"><Icon width={22} height={22} /></span>
+                    <span className="ps-hub-text">
+                      <b>{label}</b>
+                      <i>{desc}</i>
+                    </span>
+                    <span className="ps-hub-arrow" aria-hidden="true"><ChevronRight width={18} height={18} /></span>
+                  </button>
+                ))}
+              </div>
+              <div className="ps-note">Нажмите на кнопку раздела — откроется только он. Крестик справа сверху закрывает настройки и возвращает на главную.</div>
+            </div>
+          )}
+
+          {view !== 'hub' && (
+            <div className="ps-section-bar">
+              <button type="button" className="ps-btn ps-btn-ghost ps-back-btn" onClick={() => setView('hub')}>
+                <ChevronLeft width={16} height={16} /> Все настройки
+              </button>
+              <span className="ps-section-crumb">{activeSection?.label}</span>
+            </div>
+          )}
+
+          {view === 'interface' && (
             <div className="ps-pane">
               <section className="ps-block">
                 <div className="ps-block-head">
@@ -274,7 +351,7 @@ export default function PlaySettings(ctx) {
                       />
                     </div>
                     <div className="ps-hotkey-row">
-                      <div><b>Порядок вкладок</b><i>Иконки в меню и вкладки сборки можно перетаскивать.</i></div>
+                      <div><b>Порядок вкладок</b><i>Иконки в меню «Библиотеки» и вкладки внутри сборки можно перетаскивать.</i></div>
                       <button type="button" className="ps-btn ps-btn-ghost" onClick={resetOrder}>Сбросить порядок</button>
                     </div>
                   </section>
@@ -282,7 +359,7 @@ export default function PlaySettings(ctx) {
                   <section className="ps-card ps-card-danger">
                     <div>
                       <h3 className="ps-card-title">Сбросить оформление</h3>
-                      <div className="ps-hint">Акцент, масштаб, плотность, анимации и фон за персонажем вернутся к значениям по умолчанию. Интерфейс и разделы сохранятся.</div>
+                      <div className="ps-hint">Акцент, масштаб, плотность, анимации и фон за персонажем вернутся к значениям по умолчанию. Интерфейс, аватар и разделы сохранятся.</div>
                     </div>
                     <button type="button" className="ps-btn ps-btn-ghost" onClick={resetAppearance}>Сбросить</button>
                   </section>
@@ -291,7 +368,7 @@ export default function PlaySettings(ctx) {
             </div>
           )}
 
-          {tab === 'account' && (
+          {view === 'account' && (
             <div className="ps-pane ps-pane-narrow">
               <section className="ps-account-card">
                 {account ? (
@@ -331,7 +408,7 @@ export default function PlaySettings(ctx) {
             </div>
           )}
 
-          {tab === 'game' && (
+          {view === 'game' && (
             <div className="ps-pane">
               <div className="ps-columns">
                 <div className="ps-col">
@@ -385,7 +462,78 @@ export default function PlaySettings(ctx) {
             </div>
           )}
 
-          {tab === 'cloud' && (
+          {view === 'visuals' && (
+            <div className="ps-pane ps-pane-narrow">
+              <section className="ps-card">
+                <h3 className="ps-card-title">Визуалы мода Millida</h3>
+                <div className="ps-hint">
+                  Набор визуалов хранится у каждой сборки отдельно. Визуалы работают через официальный мод Millida: лаунчер сам скачает и установит его в сборку
+                  (Fabric, Quilt, Forge или NeoForge), а для Fabric/Quilt — и Fabric API, если его ещё нет; перед следующим запуском в папку сборки попадёт файл
+                  <code> config/millida-preset.json</code>; мод прочитает его один раз, применит набор в игре и удалит файл.
+                </div>
+                {visuals.instances.length === 0 ? (
+                  <div className="ps-note">Сборок пока нет — создайте сборку, чтобы выбрать для неё визуалы.</div>
+                ) : (
+                  <>
+                    <div className="ps-label ps-label-gap">Сборка</div>
+                    <div className="ps-pills ps-vis-pills">
+                      {visuals.instances.map((i) => (
+                        <button
+                          key={i.id} type="button"
+                          className={`ps-pill ${visuals.target?.id === i.id ? 'active' : ''}`}
+                          onClick={() => visuals.setTarget(i.id)}
+                        >
+                          {i.name} · {i.mcVersion}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="ps-vis-current">
+                      {visuals.chosen ? (
+                        <>
+                          <img className="ps-vis-rig" src={PRESET_META[visuals.chosen].rig} alt="" draggable={false} />
+                          <div>
+                            <div className="ps-vis-name">{presetTitle(visuals.chosen)}</div>
+                            <div className="ps-hint">
+                              {presetCaption(visuals.chosen)}
+                              {visuals.pending ? ' · запишется при следующем запуске сборки' : ''}
+                            </div>
+                          </div>
+                        </>
+                      ) : (
+                        <div className="ps-hint">Для «{visuals.target?.name}» набор ещё не выбран — мод использует свои обычные визуалы.</div>
+                      )}
+                    </div>
+                    <div className="ps-mod-row">
+                      <div className="ps-mod-info">
+                        <b>Мод Millida</b>
+                        <span>{modStatusLine(millidaMod)}</span>
+                      </div>
+                      {millidaMod.error ? (
+                        <button type="button" className="ps-btn ps-btn-ghost" onClick={() => millidaMod.retry()}>Повторить</button>
+                      ) : millidaMod.status?.supported && !millidaMod.status.fresh ? (
+                        <button
+                          type="button" className="ps-btn ps-btn-primary" disabled={millidaMod.installing}
+                          onClick={() => millidaMod.install().catch(() => {})}
+                        >
+                          {millidaMod.installing ? 'Загрузка…' : modInstallLabel(millidaMod.status)}
+                        </button>
+                      ) : null}
+                    </div>
+                    <div className="ps-btn-row">
+                      <button type="button" className="ps-btn ps-btn-primary" onClick={visuals.open}>
+                        <StarIcon width={15} height={15} /> Открыть визуалы
+                      </button>
+                      {visuals.chosen && (
+                        <button type="button" className="ps-btn ps-btn-ghost" onClick={visuals.reset}>Сбросить выбор</button>
+                      )}
+                    </div>
+                  </>
+                )}
+              </section>
+            </div>
+          )}
+
+          {view === 'cloud' && (
             <div className="ps-pane ps-pane-narrow">
               <section className="ps-card">
                 <h3 className="ps-card-title">Облачная статистика</h3>
@@ -409,9 +557,17 @@ export default function PlaySettings(ctx) {
                 ) : (
                   <>
                     <div className="ps-label">Почта</div>
-                    <input className="ps-input" type="email" value={googleEmail} onChange={(e) => setGoogleEmail(e.target.value)} placeholder="name@example.com" />
+                    <input
+                      className="ps-input" type="email" value={googleEmail} placeholder="name@example.com"
+                      onChange={(e) => setGoogleEmail(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === 'Enter') loginGoogle(); }}
+                    />
                     <div className="ps-label ps-label-gap">Кодовое слово <span className="ps-label-now">необязательно</span></div>
-                    <input className="ps-input" type="password" autoComplete="new-password" value={googleSecret} onChange={(e) => setGoogleSecret(e.target.value)} placeholder="Кодовое слово" />
+                    <input
+                      className="ps-input" type="password" autoComplete="new-password" value={googleSecret} placeholder="Кодовое слово"
+                      onChange={(e) => setGoogleSecret(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === 'Enter') loginGoogle(); }}
+                    />
                     <div className="ps-hint">Кодовое слово меняет адрес облачной копии: без него статистику по одной почте прочитать нельзя. Оно хранится только на устройстве и понадобится на каждом компьютере.</div>
                     <div className="ps-btn-row">
                       <button type="button" className="ps-btn ps-btn-primary" onClick={loginGoogle} disabled={googleBusy || !googleEmail.trim()}>{googleBusy ? 'Подключение…' : 'Подключить'}</button>
@@ -419,14 +575,15 @@ export default function PlaySettings(ctx) {
                   </>
                 )}
                 {googleMsg && <div className="ps-hint ps-cloud-msg">{googleMsg}</div>}
+                <div className="ps-hint" style={{ marginTop: 10 }}>Что сохраняется: игровые сессии — сборка, время начала и окончания, длительность. Данные привязаны к почте и кодовому слову.</div>
               </section>
             </div>
           )}
 
-          {tab === 'about' && (
+          {view === 'about' && (
             <div className="ps-pane ps-pane-narrow">
               <section className="ps-card ps-about-card">
-                <div className="ps-about-logo">WM</div>
+                <div className="ps-about-logo"><img src={logoPng} alt="" draggable={false} /></div>
                 <div>
                   <h3 className="ps-card-title">WinModing</h3>
                   <div className="ps-about-ver">Версия {appVersion || '…'} · интерфейс «Игровой»</div>
@@ -446,7 +603,7 @@ export default function PlaySettings(ctx) {
         </div>
 
         <footer className="ps-footer">
-          <span>Изменения сохраняются сразу</span>
+          <span>{view === 'hub' ? 'Выберите раздел — откроется только он' : 'Изменения сохраняются сразу'}</span>
           <button type="button" className="ps-back-btn" onClick={() => onNavigate?.('home')}>← На главную</button>
         </footer>
       </div>

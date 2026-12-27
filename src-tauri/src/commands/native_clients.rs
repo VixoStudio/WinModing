@@ -127,9 +127,13 @@ pub async fn launch_native_client(
     // the release manifest (a newer Rust client was published), reinstall it
     // instead of failing the launch with a hash mismatch.
     let path = match release.installed_path.as_deref() {
-        Some(path) if release.binary_sha256.as_deref().is_some_and(|expected| {
-            native_clients::installed_matches(std::path::Path::new(path), expected)
-        }) => path.to_string(),
+        Some(path)
+            if release.binary_sha256.as_deref().is_some_and(|expected| {
+                native_clients::installed_matches(std::path::Path::new(path), expected)
+            }) =>
+        {
+            path.to_string()
+        }
         _ => native_clients::install(&state.http, &state.paths, &client).await?,
     };
     let expected_sha256 = release

@@ -1,0 +1,192 @@
+/* Окно визуалов мода Millida (components/VisualsPicker.jsx).
+   Цветные плитки режимов и риги — в духе Millida, оформление — в переменных WinModing,
+   поэтому окно читаемо и в тёмных, и в светлой теме, и во всех трёх интерфейсах. */
+
+.vp-overlay {
+  position: fixed; inset: 0; z-index: 900;
+  display: flex; align-items: center; justify-content: center;
+  padding: 22px;
+  background: rgba(3, 10, 7, 0.68);
+  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+  -webkit-app-region: no-drag;
+  animation: vp-fade .18s ease-out;
+}
+@keyframes vp-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes vp-pop { from { opacity: 0; transform: translateY(12px) scale(.98); } to { opacity: 1; transform: none; } }
+
+.vp-dialog {
+  position: relative;
+  width: min(840px, 100%);
+  max-height: calc(100vh - 40px);
+  overflow: auto;
+  padding: 22px 24px 20px;
+  border-radius: var(--radius-lg, 22px);
+  background: var(--select-panel, #0c1f18);
+  background-image: linear-gradient(180deg, rgba(var(--ink-rgb, 235, 250, 242), 0.045), transparent 42%);
+  color: var(--text, #effbf4);
+  border: 1.5px solid var(--glass-border-strong, rgba(255, 255, 255, 0.28));
+  box-shadow: 0 32px 90px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(var(--ink-rgb, 235, 250, 242), 0.1);
+  animation: vp-pop .24s cubic-bezier(0.22, 1, 0.36, 1);
+  outline: none;
+}
+.vp-dialog.is-offer { width: min(620px, 100%); }
+
+.vp-close {
+  position: absolute; top: 14px; right: 14px; z-index: 5;
+  width: 34px; height: 34px; border-radius: 50%;
+  display: grid; place-items: center; padding: 0; cursor: pointer;
+  border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.16));
+  background: rgba(var(--ink-rgb, 235, 250, 242), 0.08);
+  color: var(--text, #effbf4);
+  transition: background .16s, color .16s, transform .2s, border-color .16s;
+}
+.vp-close:hover { background: #e5484d; border-color: #e5484d; color: #fff; transform: rotate(90deg) scale(1.06); }
+.vp-close:active { transform: rotate(90deg) scale(0.96); }
+
+.vp-head { padding-right: 46px; margin-bottom: 14px; }
+.vp-kicker {
+  display: inline-flex; align-items: center; height: 22px; padding: 0 9px;
+  border-radius: 999px; border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.16));
+  background: rgba(var(--ink-rgb, 235, 250, 242), 0.06);
+  color: var(--text-dim, #b9d6c6);
+  font-size: 10.5px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase;
+}
+.vp-dialog h2 {
+  margin: 9px 0 4px;
+  font-family: var(--font-display, inherit);
+  font-size: 23px; font-weight: 800; line-height: 1.15; letter-spacing: -0.01em;
+  color: var(--text, #f4fdf7);
+}
+.vp-sub { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--text-dim, #b9d6c6); }
+
+/* Плашка состояния мода Millida (без него наборы визуалов не сработают) */
+.vp-mod {
+  display: flex; align-items: center; gap: 8px; margin: 0 0 12px; padding: 8px 46px 8px 11px;
+  border-radius: 10px; border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.16));
+  background: rgba(var(--ink-rgb, 235, 250, 242), 0.05);
+  font-size: 12px; line-height: 1.4; color: var(--text-dim, #b9d6c6);
+}
+.vp-mod-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--text-faint, #94b3a3); }
+.vp-mod.is-ready { border-color: rgba(94, 208, 146, 0.42); background: rgba(94, 208, 146, 0.1); color: var(--text, #effbf4); }
+.vp-mod.is-ready .vp-mod-dot { background: #5ed092; box-shadow: 0 0 8px rgba(94, 208, 146, 0.8); }
+.vp-mod.is-missing .vp-mod-dot { background: #ffd166; }
+.vp-mod.is-warn { border-color: rgba(255, 140, 130, 0.45); background: rgba(255, 120, 110, 0.1); color: var(--text, #effbf4); }
+.vp-mod.is-warn .vp-mod-dot { background: #ff8a8a; }
+.vp-mod.is-busy .vp-mod-dot {
+  width: 13px; height: 13px; background: transparent; border: 2px solid var(--text-faint, #94b3a3);
+  border-top-color: var(--accent-light, #a6f2c9); animation: vp-spin .8s linear infinite;
+}
+@keyframes vp-spin { to { transform: rotate(360deg); } }
+.vp-mod-text { flex: 1; min-width: 0; }
+.vp-mod-retry {
+  flex: none; padding: 5px 10px; border-radius: 8px; cursor: pointer;
+  border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.18));
+  background: rgba(var(--ink-rgb, 235, 250, 242), 0.08);
+  color: var(--text, #effbf4); font: inherit; font-size: 11.5px; font-weight: 700;
+}
+.vp-mod-retry:hover { border-color: var(--accent-light, #a6f2c9); }
+
+.vp-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.vp-tile {
+  position: relative; isolation: isolate;
+  display: flex; flex-direction: column; justify-content: flex-end;
+  height: 196px; padding: 14px 14px 16px;
+  border: 0; border-radius: 14px; overflow: hidden;
+  text-align: left; font: inherit; color: #fff; cursor: pointer;
+  background-color: var(--vp-c, #3a4250);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), inset 0 -18px 30px rgba(0, 0, 0, 0.22), 0 8px 20px rgba(0, 0, 0, 0.25);
+  transition: transform .15s ease, background-color .15s ease, box-shadow .15s ease;
+}
+.vp-tile.vp-pvp189 { --vp-c: #c8343f; --vp-hi: #db4450; }
+.vp-tile.vp-crystals { --vp-c: #7448d0; --vp-hi: #8458e0; }
+.vp-tile.vp-anarchy { --vp-c: #2a8a45; --vp-hi: #339c51; }
+button.vp-tile:hover { background-color: var(--vp-hi, var(--vp-c)); transform: translateY(-2px); }
+button.vp-tile:active { transform: translateY(1px); }
+button.vp-tile:focus-visible { outline: 3px solid var(--accent-light, #8fe3b6); outline-offset: 2px; }
+button.vp-tile:disabled { opacity: 0.5; cursor: not-allowed; transform: none; filter: grayscale(0.35); }
+button.vp-tile:disabled:hover { transform: none; background-color: var(--vp-c); }
+button.vp-tile:disabled:hover .vp-rig { transform: none; }
+.vp-tile.on { box-shadow: 0 0 0 3px #ffffff, inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 10px 24px rgba(0, 0, 0, 0.3); }
+
+.vp-rig {
+  position: absolute; z-index: 0; top: 8px; right: 8px;
+  width: auto; height: 118px; max-width: 78%;
+  object-fit: contain; pointer-events: none; user-select: none;
+  filter: drop-shadow(0 8px 14px rgba(0, 0, 0, 0.32));
+  transition: transform .16s ease;
+}
+button.vp-tile:hover .vp-rig { transform: translateY(-2px); }
+
+.vp-top { position: absolute; z-index: 1; top: 10px; left: 10px; display: flex; align-items: center; gap: 6px; }
+.vp-tag {
+  display: inline-flex; align-items: center; height: 22px; padding: 0 8px;
+  border-radius: 6px; background: rgba(0, 0, 0, 0.38);
+  font-size: 10.5px; font-weight: 800; letter-spacing: 0.02em; color: #fff;
+  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+}
+.vp-tag.off { background: #ffd166; color: #2b1c00; }
+.vp-on {
+  display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px;
+  background: #fff; color: var(--vp-c, #1c7a4a);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+}
+.vp-on svg { width: 14px; height: 14px; }
+
+.vp-foot { position: relative; z-index: 1; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.vp-foot b {
+  font-family: var(--font-display, inherit);
+  font-size: 19px; font-weight: 800; line-height: 1.1; letter-spacing: -0.01em;
+  text-shadow: 0 2px 0 rgba(0, 0, 0, 0.32);
+}
+.vp-foot small {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+  font-size: 12px; font-weight: 600; line-height: 1.25; color: rgba(255, 255, 255, 0.9);
+  text-shadow: 0 1px 0 rgba(0, 0, 0, 0.3);
+}
+
+.vp-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; margin-top: 16px; }
+.vp-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  padding: 9px 15px; border-radius: 10px; cursor: pointer;
+  border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.18));
+  background: rgba(var(--ink-rgb, 235, 250, 242), 0.06);
+  color: var(--text, #effbf4); font: inherit; font-size: 12.5px; font-weight: 700;
+  transition: border-color .15s, background .15s, transform .12s, filter .15s;
+}
+.vp-btn:hover { border-color: var(--glass-border-strong, rgba(255, 255, 255, 0.34)); background: rgba(var(--ink-rgb, 235, 250, 242), 0.1); }
+.vp-btn:active { transform: translateY(1px); }
+.vp-btn-ghost { background: transparent; color: var(--text-dim, #b9d6c6); }
+.vp-btn-ghost:hover { color: var(--text, #effbf4); }
+.vp-btn-primary {
+  border-color: transparent; color: #04170f;
+  background: linear-gradient(135deg, var(--accent, #5ed092), var(--accent-light, #a6f2c9));
+  box-shadow: 0 8px 20px rgba(var(--accent-rgb, 94, 208, 146), 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+.vp-btn-primary:hover { filter: brightness(1.05); background: linear-gradient(135deg, var(--accent, #5ed092), var(--accent-light, #a6f2c9)); color: #04170f; }
+.vp-note { margin-left: auto; text-align: right; font-size: 12px; line-height: 1.35; color: var(--text-dim, #b9d6c6); }
+.vp-note small { display: block; margin-top: 2px; font-size: 11px; color: var(--text-faint, #94b3a3); }
+
+/* Предложение переключиться на подходящую версию */
+.vp-offer { display: grid; grid-template-columns: 180px minmax(0, 1fr); align-items: center; gap: 20px; }
+.vp-tile.vp-mini { height: 150px; cursor: default; }
+.vp-tile.vp-mini .vp-rig { height: 92px; top: 5px; right: 5px; max-width: 82%; }
+.vp-tile.vp-mini .vp-foot b { font-size: 16px; }
+.vp-offer-body { min-width: 0; padding-right: 30px; }
+.vp-offer-body h2 { margin-top: 8px; }
+.vp-offer-body .vp-bar { margin-top: 14px; }
+.vp-offer-bar { margin-left: 0; }
+
+@media (max-width: 720px) {
+  .vp-tiles { grid-template-columns: 1fr; }
+  .vp-tile { height: 132px; }
+  .vp-rig { height: 104px; }
+  .vp-offer { grid-template-columns: 1fr; }
+  .vp-offer-body { padding-right: 0; }
+  .vp-note { margin-left: 0; text-align: left; }
+  .vp-dialog { padding: 18px 16px 16px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vp-overlay, .vp-dialog { animation: none; }
+  button.vp-tile:hover .vp-rig, button.vp-tile:hover { transform: none; }
+}

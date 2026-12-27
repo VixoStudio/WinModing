@@ -9,8 +9,9 @@ import CreateInstanceModal from '../components/CreateInstanceModal.jsx';
 import ImportPackButton from '../components/ImportPackButton.jsx';
 import {
   PlayIcon, StopIcon, BoxIcon, GlobeIcon, ServerIcon, ChevronDownIcon, FolderIcon, TerminalIcon,
-  PlusIcon, SettingsIcon, ShirtIcon,
+  PlusIcon, SettingsIcon, ShirtIcon, StarIcon, SearchIcon,
 } from '../components/Icons.jsx';
+import { openVisualsPicker } from '../utils/visualsPreset.js';
 import { disposeViewer } from '../utils/disposeViewer.js';
 import { detectVariant } from '../utils/skinVariant.js';
 import { formatDuration, formatRelativeDate } from '../api/modrinth.js';
@@ -299,6 +300,7 @@ export default function HomePlay({
 }) {
   const [showCreate, setShowCreate] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerQuery, setPickerQuery] = useState('');
   const [chosenId, setChosenId] = useState(readLast);
   const [pickedByHand, setPickedByHand] = useState(false);
   const [recent, setRecent] = useState(null);
@@ -309,6 +311,7 @@ export default function HomePlay({
 
   useEffect(() => {
     let alive = true;
+    if (settings?.showRecent === false) { setRecent([]); return () => { alive = false; }; }
     window.api.recents?.worlds?.()
       .then((res) => {
         if (!alive) return;
@@ -321,7 +324,7 @@ export default function HomePlay({
       })
       .catch(() => { if (alive) setRecent([]); });
     return () => { alive = false; };
-  }, []);
+  }, [settings?.showRecent]);
 
   // Своя картинка за персонажем (Настройки → Интерфейс → Фон → «Фон за персонажем»).
   useEffect(() => {
@@ -378,6 +381,15 @@ export default function HomePlay({
     setPickedByHand(true);
     writeLast(id);
     setPickerOpen(false);
+    setPickerQuery('');
+  }
+
+  function clearRecent() {
+    for (const r of recent || []) {
+      if (r.kind === 'world') window.api.recents?.dismiss?.('world', r.instanceId, r.folderName);
+      else if (r.kind === 'server') window.api.recents?.dismiss?.('server', r.instanceId, r.address);
+    }
+    setRecent([]);
   }
 
   function onMainClick() {
@@ -400,6 +412,11 @@ export default function HomePlay({
     }));
   }, [recent, sorted]);
 
+  const pickList = useMemo(() => {
+    const q = pickerQuery.trim().toLowerCase();
+    if (!q) return sorted;
+    return sorted.filter((i) => `${i.name} ${describe(i)}`.toLowerCase().includes(q));
+  }, [sorted, pickerQuery]);
   const showScene = settings?.homeScene !== false;
   const count = instances.length;
 
@@ -438,7 +455,7 @@ export default function HomePlay({
             {settings?.showSearchPage !== false && (
               <ShortcutCard image={searchPng} title="Поиск" sub="Моды и сборки" onClick={() => onNavigate('search')} />
             )}
-            <ShortcutCard image={screenshotsPng} title="Скриншоты" onClick={() => onNavigate('screenshots')} />
+            <ShortcutCard image={screenshotsPng} title="Галерея" onClick={() => onNavigate('screenshots')} />
             {settings?.showStatsTab !== false && (
               <ShortcutCard image={statsPng} title="Статистика" onClick={() => onNavigate('stats')} />
             )}
@@ -455,7 +472,12 @@ export default function HomePlay({
 
           <div className="hp-side hp-side-right">
             <div className="hp-card hp-recent">
-              <div className="hp-card-title">{recent && recent.length ? 'Продолжить' : 'Последние сборки'}</div>
+              <div className="hp-recent-head">
+                <div className="hp-card-title">{recent && recent.length ? 'Продолжить' : 'Последние сборки'}</div>
+                {recent && recent.length > 0 && (
+                  <button type="button" className="hp-recent-clear" onClick={clearRecent}>Очистить</button>
+                )}
+              </div>
               {continueItems.length === 0 && (
                 <div className="hp-muted">Здесь появятся ваши миры, серверы и сборки</div>
               )}
@@ -549,9 +571,24 @@ export default function HomePlay({
                 <button type="button" className="hp-quick-btn" onClick={() => onOpenInstance(current.id)} title="Страница сборки">
                   <BoxIcon width={18} height={18} /><span>Сборка</span>
                 </button>
+                <button
+                  type="button" className="hp-quick-btn"
+                  onClick={() => openVisualsPicker({ instanceId: current.id, name: current.name, mcVersion: current.mcVersion })}
+                  title="Визуалы мода Millida"
+                >
+                  <StarIcon width={18} height={18} /><span>Визуалы</span>
+                </button>
               </div>
             ) : (
-              <button type="button" className="hp-link" onClick={() => onOpenInstance(current.id)}>Открыть</button>
+              <>
+                <button type="button" className="hp-link" onClick={() => onOpenInstance(current.id)}>Открыть</button>
+                <button
+                  type="button" className="hp-link"
+                  onClick={() => openVisualsPicker({ instanceId: current.id, name: current.name, mcVersion: current.mcVersion })}
+                >Визуалы</button>
+                <button type="button" className="hp-link" onClick={() => onOpenInstance(current.id, null, true)}>Настройки</button>
+                <button type="button" className="hp-link" onClick={() => window.api.instances.openFolder(current.id)}>Папка</button>
+              </>
             )}
 
             <button
@@ -566,7 +603,16 @@ export default function HomePlay({
 
             {pickerOpen && (
               <div className="hp-picker">
-                {sorted.map((i) => (
+                <div className="hp-picker-search">
+                  <SearchIcon width={14} height={14} />
+                  <input
+                    autoFocus
+                    value={pickerQuery}
+                    onChange={(e) => setPickerQuery(e.target.value)}
+                    placeholder="Поиск сборок…"
+                  />
+                </div>
+                {pickList.map((i) => (
                   <button key={i.id} type="button" className={`hp-picker-row ${i.id === current.id ? 'active' : ''}`} onClick={() => choose(i.id)}>
                     {runningIds?.has(i.id) && <span className="hp-live-dot" title="Запущено" />}
                     <span className="hp-recent-icon">{i.icon ? <img src={i.icon} alt="" draggable={false} /> : <BoxIcon width={18} height={18} />}</span>
@@ -576,6 +622,7 @@ export default function HomePlay({
                     </span>
                   </button>
                 ))}
+                {pickList.length === 0 && <div className="hp-muted hp-picker-empty">Ничего не найдено</div>}
               </div>
             )}
           </>

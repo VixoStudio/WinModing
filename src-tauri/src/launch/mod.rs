@@ -1,8 +1,8 @@
 mod args;
 mod install;
 mod loader;
-pub mod modern_loader;
 mod memory;
+pub mod modern_loader;
 mod natives;
 mod process;
 
@@ -39,7 +39,11 @@ pub struct LaunchReceipt {
 }
 
 /// Unique natives directory used by a launch (removed when the process exits).
-pub fn launch_natives_dir(paths: &AppPaths, instance_id: &str, launch_id: &str) -> std::path::PathBuf {
+pub fn launch_natives_dir(
+    paths: &AppPaths,
+    instance_id: &str,
+    launch_id: &str,
+) -> std::path::PathBuf {
     natives::fresh_natives_dir(&paths.instance_dir(instance_id), launch_id)
 }
 
@@ -50,13 +54,7 @@ async fn ensure_log_config(
     paths: &AppPaths,
     document: &args::VersionDocument,
 ) -> Option<std::path::PathBuf> {
-    let file = document
-        .logging
-        .as_ref()?
-        .client
-        .as_ref()?
-        .file
-        .as_ref()?;
+    let file = document.logging.as_ref()?.client.as_ref()?.file.as_ref()?;
     if file.id.trim().is_empty() || file.url.trim().is_empty() {
         return None;
     }
@@ -136,10 +134,7 @@ pub async fn launch_instance(
         let _ = logs.send(LogLine {
             instance_id: instance.id.clone(),
             stream: "launcher".into(),
-            line: format!(
-                "WinModing: Minecraft {} установлен",
-                instance.game_version
-            ),
+            line: format!("WinModing: Minecraft {} установлен", instance.game_version),
         });
     }
     let document = loader::resolve_document(
@@ -294,7 +289,10 @@ pub async fn launch_instance(
         .unwrap_or(java_path);
 
     let mut flags = memory_flags(heap);
-    flags.extend(gc_flags(runtime.major, select_gc(runtime.major, heap.xmx_mb)));
+    flags.extend(gc_flags(
+        runtime.major,
+        select_gc(runtime.major, heap.xmx_mb),
+    ));
     if let Some(log_config) = ensure_log_config(http, paths, &document).await {
         flags.push(format!(
             "-Dlog4j.configurationFile={}",
@@ -332,13 +330,17 @@ pub async fn launch_instance(
     if official_msa {
         // Older version JSONs do not always include these placeholders; add
         // them only when the manifest itself does not already declare them.
-        if !args::argument_list_matches(&document.arguments.jvm, &host, |text| text.starts_with("-Dminecraft.launcher.brand=")) {
+        if !args::argument_list_matches(&document.arguments.jvm, &host, |text| {
+            text.starts_with("-Dminecraft.launcher.brand=")
+        }) {
             flags.push(format!(
                 "-Dminecraft.launcher.brand={}",
                 tokens.launcher_name
             ));
         }
-        if !args::argument_list_matches(&document.arguments.jvm, &host, |text| text.starts_with("-Dminecraft.launcher.version=")) {
+        if !args::argument_list_matches(&document.arguments.jvm, &host, |text| {
+            text.starts_with("-Dminecraft.launcher.version=")
+        }) {
             flags.push(format!(
                 "-Dminecraft.launcher.version={}",
                 tokens.launcher_version
@@ -372,7 +374,8 @@ pub async fn launch_instance(
     // The official launcher always passes `--userType` itself (modern version
     // manifests no longer list `${user_type}`), plus `--clientId`/`--xuid` for
     // licensed accounts. Add whatever the manifest is missing.
-    let manifest_emits = |flag: &str| args::argument_list_emits(&document.arguments.game, &host, flag);
+    let manifest_emits =
+        |flag: &str| args::argument_list_emits(&document.arguments.game, &host, flag);
     if !manifest_emits("--userType") {
         extra_game.push("--userType".into());
         extra_game.push(tokens.user_type.clone());
@@ -474,7 +477,9 @@ pub async fn launch_instance(
         games.finish_launch(instance_id, &launch_id);
         let _ = std::fs::remove_dir_all(&natives_dir);
         if exit.stopped {
-            return Err(LauncherError::Message("Minecraft was stopped during startup".into()));
+            return Err(LauncherError::Message(
+                "Minecraft was stopped during startup".into(),
+            ));
         }
         let excerpt = crate::logs::crash_excerpt(paths, instance_id);
         return Err(LauncherError::Message(format!(
@@ -529,9 +534,18 @@ fn write_mc_option_line(body: &mut String, key: &str, value: &str) {
 
 fn version_at_least(game_version: &str, min_major: u32, min_minor: u32, min_patch: u32) -> bool {
     let mut parts = game_version.split(|ch: char| !ch.is_ascii_digit());
-    let major = parts.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
-    let minor = parts.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
-    let patch = parts.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+    let major = parts
+        .next()
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(0);
+    let minor = parts
+        .next()
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(0);
+    let patch = parts
+        .next()
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(0);
     (major, minor, patch) >= (min_major, min_minor, min_patch)
 }
 
@@ -557,7 +571,8 @@ fn screenshot_binding_value(body: &str, key: &str, game_version: &str) -> String
             body.lines().any(|line| {
                 line.split_once(':').is_some_and(|(name, value)| {
                     name.starts_with("key_")
-                        && (value.trim().starts_with("key.") || value.trim().starts_with("key.mouse."))
+                        && (value.trim().starts_with("key.")
+                            || value.trim().starts_with("key.mouse."))
                 })
             }) || version_at_least(game_version, 1, 21, 9)
         }

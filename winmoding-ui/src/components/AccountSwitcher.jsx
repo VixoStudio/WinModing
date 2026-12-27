@@ -22,6 +22,12 @@ export default function AccountSwitcher({ anchorRef, onClose, onActiveAccountCha
   const [error, setError] = useState(null);
 
   useEffect(() => {
+    function onKey(e) { if (e.key === 'Escape') { e.preventDefault(); onClose?.(); } }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  useEffect(() => {
     const el = anchorRef?.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();

@@ -401,9 +401,7 @@ pub async fn fetch_player_skin(
     let session: serde_json::Value = http.get_json(&session_url, &[]).await.map_err(|err| {
         let text = err.to_string();
         if text.contains("429") {
-            LauncherError::Message(
-                "Mojang временно ограничил запросы — попробуй чуть позже".into(),
-            )
+            LauncherError::Message("Mojang временно ограничил запросы — попробуй чуть позже".into())
         } else if text.contains("404") || text.contains("204") {
             LauncherError::Message(format!("Профиль {name} не найден в Minecraft"))
         } else {
@@ -437,8 +435,8 @@ pub async fn fetch_player_skin(
             }
         }
     }
-    let skin_url = skin_url
-        .ok_or_else(|| LauncherError::Message(format!("У игрока {name} нет скина")))?;
+    let skin_url =
+        skin_url.ok_or_else(|| LauncherError::Message(format!("У игрока {name} нет скина")))?;
     let data = fetch_texture_url(http, &skin_url).await?;
     Ok(serde_json::json!({
         "name": name,

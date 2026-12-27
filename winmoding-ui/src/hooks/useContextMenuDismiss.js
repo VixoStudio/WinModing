@@ -16,17 +16,27 @@ export function useContextMenuDismiss(open, onDismiss) {
     function handleOutside(e) {
       if (ref.current && !ref.current.contains(e.target)) onDismiss();
     }
+    function handleKey(e) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        // Не даём тому же Esc сработать в обработчиках ниже (сброс выделения, закрытие окна и т. п.).
+        e.stopPropagation();
+        onDismiss();
+      }
+    }
     // Capture phase: runs before the newly-clicked element's own handlers,
     // so this menu is already gone by the time that element's contextmenu
     // handler opens its own.
     document.addEventListener('mousedown', handleOutside, true);
     document.addEventListener('contextmenu', handleOutside, true);
     document.addEventListener('scroll', onDismiss, true);
+    document.addEventListener('keydown', handleKey, true);
     window.addEventListener('blur', onDismiss);
     return () => {
       document.removeEventListener('mousedown', handleOutside, true);
       document.removeEventListener('contextmenu', handleOutside, true);
       document.removeEventListener('scroll', onDismiss, true);
+      document.removeEventListener('keydown', handleKey, true);
       window.removeEventListener('blur', onDismiss);
     };
   }, [open, onDismiss]);

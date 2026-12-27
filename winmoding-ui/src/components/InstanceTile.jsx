@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  CheckIcon, PlayIcon, StopIcon, BoxIcon, PinIcon, GearIcon, CopyIcon, DownloadCloudIcon, TrashIcon, FolderMinusIcon, FolderIcon, ChevronDownIcon, ExternalLinkIcon,
+  CheckIcon, PlayIcon, StopIcon, BoxIcon, PinIcon, GearIcon, CopyIcon, DownloadCloudIcon, TrashIcon, FolderMinusIcon, FolderIcon, ChevronDownIcon, ExternalLinkIcon, StarIcon,
 } from './Icons.jsx';
+import { openVisualsPicker } from '../utils/visualsPreset.js';
 import { useContextMenuDismiss, clampMenuPos } from '../hooks/useContextMenuDismiss.js';
 import { getInstanceSize, cachedInstanceSize } from '../utils/instanceSizes.js';
 import { formatBytes } from '../utils/formatBytes.js';
@@ -225,6 +226,18 @@ export default function InstanceTile({
         <div className="tile-context-menu" ref={menuRef} style={{ left: menuPos.x, top: menuPos.y }} onClick={(e) => e.stopPropagation()}>
           <button className="tab-bar-btn" onClick={(e) => { e.stopPropagation(); setMenuPos(null); onOpenSettings?.(); }}>
             <GearIcon width={15} height={15} /> Настройки
+          </button>
+          <button
+            className="tab-bar-btn"
+            onClick={(e) => {
+              e.stopPropagation(); setMenuPos(null);
+              openVisualsPicker({ instanceId: instance.id, name: instance.name, mcVersion: instance.mcVersion });
+            }}
+          >
+            <StarIcon width={15} height={15} /> Визуалы
+          </button>
+          <button className="tab-bar-btn" onClick={(e) => { e.stopPropagation(); setMenuPos(null); window.api.instances.openFolder(instance.id); }}>
+            <FolderIcon width={15} height={15} /> Открыть папку
           </button>
           <button className="tab-bar-btn" onClick={(e) => { e.stopPropagation(); handleDuplicate(); }}>
             <CopyIcon width={15} height={15} /> Создать копию
