@@ -617,7 +617,7 @@ pub async fn duplicate_instance(
         id: new_id,
         name,
         game_version: source.game_version.clone(),
-        loader: source.loader.clone(),
+        loader: source.loader,
         loader_version: source.loader_version.clone(),
         java_major: source.java_major,
         created_unix: std::time::SystemTime::now()

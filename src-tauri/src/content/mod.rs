@@ -1464,7 +1464,7 @@ pub fn install_from_path(
         &project_id,
         "local",
         folder,
-        &[file_name.clone()],
+        std::slice::from_ref(&file_name),
         None,
         None,
     )?;
@@ -1580,7 +1580,7 @@ pub async fn catalog_project(
             .or_else(|| data.pointer("/logo/url"))
             .or_else(|| data.pointer("/logoUrl"))
             .and_then(|item| item.as_str())
-            .map(|item| force_https(item))
+            .map(force_https)
             .unwrap_or_default();
         let summary = data
             .pointer("/summary")

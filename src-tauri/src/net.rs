@@ -1768,7 +1768,7 @@ fn expand_from_prefixes(url: &str, prefixes: &[&str], extras: &[String]) -> Opti
         // Remove consecutive duplicates while preserving order
         let mut dedup = Vec::new();
         for url in out {
-            if !dedup.iter().any(|existing: &String| *existing == url) {
+            if !dedup.contains(&url) {
                 dedup.push(url);
             }
         }

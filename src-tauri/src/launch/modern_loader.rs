@@ -844,7 +844,7 @@ pub async fn ensure_installer(
         let log_tail = file_tail(&log_path, 2500);
         if !log_tail.is_empty() {
             if !tail.is_empty() {
-                tail.push_str("\n");
+                tail.push('\n');
             }
             tail.push_str(&log_tail);
         }

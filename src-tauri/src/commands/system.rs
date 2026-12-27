@@ -1808,8 +1808,8 @@ pub async fn install_launcher_update(
             .args(["/C", "start", "", &script.display().to_string()])
             .spawn()
             .map_err(|err| LauncherError::Message(format!("could not schedule update: {err}")))?;
-        let _ = app.exit(0);
-        return Ok(target.display().to_string());
+        app.exit(0);
+        Ok(target.display().to_string())
     }
 
     #[cfg(not(windows))]

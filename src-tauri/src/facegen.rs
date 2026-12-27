@@ -115,7 +115,7 @@ pub fn procedural_face_png(seed: &str) -> Vec<u8> {
             return shade;
         }
         // Mouth
-        if y == 5 && x >= 2 && x <= 5 {
+        if y == 5 && (2..=5).contains(&x) {
             return mouth;
         }
         // Side shade
