@@ -574,6 +574,38 @@ pub async fn instance_is_running(
     Ok(!crate::launch::live_java_pids(&dir).is_empty())
 }
 
+/// Accounts of this profile that are running right now (one entry per Minecraft
+/// window). Used by the profile page to launch another account without closing
+/// the windows that are already open.
+#[tauri::command]
+pub fn instance_running_accounts(
+    state: State<'_, AppState>,
+    instance_id: String,
+) -> Vec<crate::launch::RunningLaunch> {
+    if !instance_id_is_safe(&instance_id) {
+        return Vec::new();
+    }
+    state.games.launches(&instance_id)
+}
+
+/// Stop only one account window of a profile.
+#[tauri::command]
+pub async fn stop_game_launch(
+    state: State<'_, AppState>,
+    instance_id: String,
+    launch_id: String,
+) -> Result<bool, LauncherError> {
+    if !instance_id_is_safe(&instance_id) {
+        return Err(LauncherError::Instance {
+            id: instance_id,
+            reason: "unsafe instance id".into(),
+        });
+    }
+    let games = state.games.clone();
+    drop(state);
+    Ok(games.stop_launch(&instance_id, &launch_id))
+}
+
 #[tauri::command]
 pub async fn duplicate_instance(
     state: State<'_, AppState>,

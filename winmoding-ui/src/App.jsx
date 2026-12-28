@@ -95,7 +95,12 @@ export default function App() {
 
   useEffect(() => {
     Promise.all([
-      window.api.instances.list().then(setInstances),
+      window.api.instances.list().then((list) => {
+        setInstances(list);
+        // The overview already reports which profiles are running — reuse it
+        // instead of asking for a second overview at start-up.
+        setRunningIds(new Set(list.filter((i) => i.running).map((i) => i.id)));
+      }),
       window.api.auth.getAccount().then(setAccount),
       window.api.settings.get().then(setSettings),
     ]).catch(() => { /* a failed read must not leave the splash screen up forever */ }).then(() => setDataReady(true));
@@ -160,10 +165,6 @@ export default function App() {
       refreshInstances();
     });
     const offCrash = window.api.instances.onCrash((p) => setIn(setCrashedIds, p.instanceId, true));
-    // Games that kept running while the launcher was closed are picked up by the main process at startup
-    window.api.instances.runningIds?.().then((ids) => {
-      if (Array.isArray(ids) && ids.length) setRunningIds((prev) => new Set([...prev, ...ids]));
-    }).catch(() => {});
     return () => { offProgress(); offExit(); offCrash(); };
   }, []);
 
@@ -198,7 +199,10 @@ export default function App() {
     window.api.app.takePendingLaunch().then((id) => { if (id) playRef.current?.(id); });
   }, [dataReady]);
 
-  async function playInstance(id) {
+  async function playInstance(id, opts = null) {
+    // From a running profile's tile/launcher: jump to the profile page and open
+    // the account picker so another account can be started next to the live game.
+    if (opts && opts.openAccounts) { navigate('instance', { id, openAccounts: true }); return; }
     if (!account) { await wmAlert('Сначала войдите в аккаунт (Настройки или иконка аккаунта в боковой панели).'); return; }
     let res = await runInstallCall(() => window.api.instances.launch(id, null, false));
     if (!res.ok && res.error === 'Already running'
@@ -556,7 +560,9 @@ export default function App() {
   return (
     <div className={`app-shell ${ownChrome ? 'no-sidebar' : ''}`}>
       {!showApp && <LoadingScreen />}
-      {showApp && settings && settings.homeLayoutChosen !== true && (
+      {showApp && (
+        <>
+      {settings && settings.homeLayoutChosen !== true && (
         <InterfaceChoice onChoose={chooseInterface} />
       )}
       <div className="bg-scene" />
@@ -673,6 +679,7 @@ export default function App() {
             setRunningIds={setRunningIds}
             initialQuickPlay={current.params.quickPlay || null}
             initialShowSettings={current.params.openSettings || false}
+            initialOpenAccounts={current.params.openAccounts || false}
             initialTab={current.params.tab || null}
             onFindingChange={setFinderOpen}
             packInstall={installs.find((i) => i.instanceId === activeInstance.id)}
@@ -708,6 +715,8 @@ export default function App() {
           onNavigate={(page, params) => navigate(page, params)}
           onClose={() => setPaletteOpen(false)}
         />
+      )}
+        </>
       )}
     </div>
   );

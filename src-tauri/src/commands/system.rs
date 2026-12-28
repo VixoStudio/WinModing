@@ -734,7 +734,7 @@ fn cached_dir_size(path: &Path) -> u64 {
     bytes
 }
 
-fn list_worlds(saves: &Path) -> Result<Vec<WorldEntry>, LauncherError> {
+fn list_worlds(saves: &Path, with_sizes: bool) -> Result<Vec<WorldEntry>, LauncherError> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir(saves)
         .map_err(|err| crate::error::io_at(saves, err))?
@@ -755,7 +755,10 @@ fn list_worlds(saves: &Path) -> Result<Vec<WorldEntry>, LauncherError> {
         out.push(WorldEntry {
             name,
             path: plain_path(&dir).display().to_string(),
-            size: cached_dir_size(&dir),
+            // Walking a large world just to show its size in the "recent worlds"
+            // list would stall the home screen on the first launch, so the caller
+            // can skip it (sizes are still computed for the Worlds tab).
+            size: if with_sizes { cached_dir_size(&dir) } else { 0 },
             modified,
             icon: cached_icon(&dir.join("icon.png")),
         });
@@ -770,17 +773,20 @@ fn list_worlds(saves: &Path) -> Result<Vec<WorldEntry>, LauncherError> {
 }
 
 /// Saved worlds of an instance (`<instance>/saves/*` with a `level.dat`).
+/// Pass `sizes: false` when the size column is not shown (recent worlds on Home).
 #[tauri::command]
 pub async fn wm_instance_worlds(
     state: State<'_, AppState>,
     id: String,
+    sizes: Option<bool>,
 ) -> Result<Vec<WorldEntry>, LauncherError> {
     if !crate::domain::instance_id_is_safe(&id) {
         return Err(LauncherError::Message("unsafe instance id".into()));
     }
     let saves = state.paths.instance_dir(&id).join("saves");
+    let with_sizes = sizes.unwrap_or(true);
     drop(state);
-    run_blocking(move || list_worlds(&saves)).await
+    run_blocking(move || list_worlds(&saves, with_sizes)).await
 }
 
 /// Copy a world folder from anywhere on disk into `<instance>/saves`. An

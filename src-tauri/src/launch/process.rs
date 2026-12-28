@@ -26,8 +26,20 @@ pub struct LaunchExit {
     pub stopped: bool,
 }
 
+/// One live Minecraft process of a profile, with the account it was launched for.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunningLaunch {
+    pub launch_id: String,
+    pub account_id: String,
+    pub username: String,
+    pub pid: u32,
+}
+
 struct RunningChild {
     launch_id: String,
+    account_id: String,
+    account_name: String,
     pid: u32,
     child: Child,
     /// Cached exit code once `try_wait` observed termination.
@@ -188,6 +200,47 @@ impl RunningGames {
         None
     }
 
+    /// Live launches of this profile with the account each one belongs to.
+    /// Lets the UI show every running account and start another one without
+    /// closing the first window.
+    pub fn launches(&self, instance_id: &str) -> Vec<RunningLaunch> {
+        let mut state = self.lock();
+        let Some(children) = state.children.get_mut(instance_id) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for entry in children.iter_mut() {
+            if !entry.is_running() {
+                continue;
+            }
+            out.push(RunningLaunch {
+                launch_id: entry.launch_id.clone(),
+                account_id: entry.account_id.clone(),
+                username: entry.account_name.clone(),
+                pid: entry.pid,
+            });
+        }
+        out
+    }
+
+    /// Stop only one launch (one account window) of the profile. Returns true
+    /// when a live launch with this id was asked to terminate.
+    pub fn stop_launch(&self, instance_id: &str, launch_id: &str) -> bool {
+        let mut state = self.lock();
+        let Some(children) = state.children.get_mut(instance_id) else {
+            return false;
+        };
+        for entry in children.iter_mut() {
+            if entry.launch_id == launch_id && entry.is_running() {
+                entry.stop_requested = true;
+                // start_kill is non-blocking; the watcher observes the exit status.
+                let _ = entry.child.start_kill();
+                return true;
+            }
+        }
+        false
+    }
+
     /// Ask every live process of the profile to terminate. Entries stay tracked so
     /// their watchers can report the stop and run the post-exit hook exactly once.
     pub async fn stop(&self, instance_id: &str) -> Result<(), LauncherError> {
@@ -289,18 +342,42 @@ fn cmd_mentions_dir(cmd: &str, needle: &str) -> bool {
     false
 }
 
-/// Find live Java processes whose command line mentions the given instance folder.
-/// Used to recognise Minecraft windows that were started before a launcher restart.
-pub fn live_java_pids(instance_dir: &Path) -> Vec<u32> {
-    let needle = instance_dir
+#[derive(Clone)]
+struct JavaProcess {
+    pid: u32,
+    cmd: String,
+    started_ms: u64,
+}
+
+fn normalized_instance_dir(instance_dir: &Path) -> String {
+    instance_dir
         .to_string_lossy()
         .replace('/', "\\")
-        .to_ascii_lowercase();
-    if needle.is_empty() {
-        return Vec::new();
+        .to_ascii_lowercase()
+}
+
+/// Lightweight snapshot of live Java processes (pid, lower-cased command line,
+/// start time). `System::new_all()` refreshes CPU, memory, disks and networks on
+/// every call and is far too heavy for a profile overview polled once per second;
+/// listing process names and command lines only takes a few milliseconds. The short
+/// shared cache also deduplicates the calls fired together on launcher startup.
+fn java_processes() -> Vec<JavaProcess> {
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<Option<(Instant, Vec<JavaProcess>)>>> = OnceLock::new();
+    const TTL: std::time::Duration = std::time::Duration::from_millis(1200);
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((at, rows)) = guard.as_ref() {
+            if at.elapsed() < TTL {
+                return rows.clone();
+            }
+        }
     }
-    let system = sysinfo::System::new_all();
-    let mut pids = Vec::new();
+    let system =
+        sysinfo::System::new_with_specifics(sysinfo::RefreshKind::nothing().with_processes(
+            sysinfo::ProcessRefreshKind::nothing().with_cmd(sysinfo::UpdateKind::Always),
+        ));
+    let mut rows = Vec::new();
     for (pid, process) in system.processes() {
         let name = process.name().to_string_lossy().to_ascii_lowercase();
         if !name.contains("java") {
@@ -314,46 +391,46 @@ pub fn live_java_pids(instance_dir: &Path) -> Vec<u32> {
             .join(" ")
             .replace('/', "\\")
             .to_ascii_lowercase();
-        if cmd_mentions_dir(&cmd, &needle) {
-            pids.push(pid.as_u32());
-        }
+        rows.push(JavaProcess {
+            pid: pid.as_u32(),
+            cmd,
+            started_ms: process.start_time().saturating_mul(1000),
+        });
     }
-    pids
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((Instant::now(), rows.clone()));
+    }
+    rows
+}
+
+/// Find live Java processes whose command line mentions the given instance folder.
+/// Used to recognise Minecraft windows that were started before a launcher restart.
+pub fn live_java_pids(instance_dir: &Path) -> Vec<u32> {
+    let needle = normalized_instance_dir(instance_dir);
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    java_processes()
+        .into_iter()
+        .filter(|process| cmd_mentions_dir(&process.cmd, &needle))
+        .map(|process| process.pid)
+        .collect()
 }
 
 /// Start time (milliseconds since the Unix epoch) of the oldest live Java process of an instance.
 pub fn running_started_ms(instance_dir: &Path) -> Option<u64> {
-    let needle = instance_dir
-        .to_string_lossy()
-        .replace('/', "\\")
-        .to_ascii_lowercase();
+    let needle = normalized_instance_dir(instance_dir);
     if needle.is_empty() {
         return None;
     }
-    let system = sysinfo::System::new_all();
     let mut oldest: Option<u64> = None;
-    for process in system.processes().values() {
-        let name = process.name().to_string_lossy().to_ascii_lowercase();
-        if !name.contains("java") {
+    for process in java_processes() {
+        if process.started_ms == 0 || !cmd_mentions_dir(&process.cmd, &needle) {
             continue;
         }
-        let cmd = process
-            .cmd()
-            .iter()
-            .map(|part| part.to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join(" ")
-            .replace('/', "\\")
-            .to_ascii_lowercase();
-        if !cmd_mentions_dir(&cmd, &needle) {
-            continue;
-        }
-        let started = process.start_time();
-        if started == 0 {
-            continue;
-        }
-        let ms = started.saturating_mul(1000);
-        oldest = Some(oldest.map_or(ms, |current| current.min(ms)));
+        oldest = Some(oldest.map_or(process.started_ms, |current| {
+            current.min(process.started_ms)
+        }));
     }
     oldest
 }
@@ -374,42 +451,21 @@ pub fn find_running_instances(
     instances: &[(String, std::path::PathBuf)],
 ) -> std::collections::HashSet<String> {
     let mut found = std::collections::HashSet::new();
-    let mut needles: Vec<(String, String)> = instances
+    let needles: Vec<(String, String)> = instances
         .iter()
-        .map(|(id, dir)| {
-            (
-                id.clone(),
-                dir.to_string_lossy()
-                    .replace('/', "\\")
-                    .to_ascii_lowercase(),
-            )
-        })
+        .map(|(id, dir)| (id.clone(), normalized_instance_dir(dir)))
         .filter(|(_, needle)| !needle.is_empty())
         .collect();
     if needles.is_empty() {
         return found;
     }
-    let system = sysinfo::System::new_all();
-    for process in system.processes().values() {
-        let name = process.name().to_string_lossy().to_ascii_lowercase();
-        if !name.contains("java") {
-            continue;
-        }
-        let cmd = process
-            .cmd()
-            .iter()
-            .map(|part| part.to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join(" ")
-            .replace('/', "\\")
-            .to_ascii_lowercase();
+    for process in java_processes() {
         for (id, needle) in &needles {
-            if cmd_mentions_dir(&cmd, needle) {
+            if cmd_mentions_dir(&process.cmd, needle) {
                 found.insert(id.clone());
             }
         }
     }
-    needles.clear();
     found
 }
 
@@ -417,6 +473,8 @@ pub async fn spawn_game(
     games: &RunningGames,
     instance_id: &str,
     launch_id: &str,
+    account_id: &str,
+    account_name: &str,
     plan: &PlannedCommand,
     logs: mpsc::UnboundedSender<LogLine>,
 ) -> Result<u32, LauncherError> {
@@ -460,6 +518,8 @@ pub async fn spawn_game(
         .or_default()
         .push(RunningChild {
             launch_id: launch_id.to_string(),
+            account_id: account_id.to_string(),
+            account_name: account_name.to_string(),
             pid,
             child,
             exit: None,

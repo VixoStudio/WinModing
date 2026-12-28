@@ -224,6 +224,11 @@ export default function InstanceTile({
 
       {menuPos && createPortal(
         <div className="tile-context-menu" ref={menuRef} style={{ left: menuPos.x, top: menuPos.y }} onClick={(e) => e.stopPropagation()}>
+          {running && onPlayInstance && (
+            <button className="tab-bar-btn" onClick={(e) => { e.stopPropagation(); setMenuPos(null); onPlayInstance(instance.id, { openAccounts: true }); }}>
+              <PlayIcon width={15} height={15} /> Запустить ещё аккаунт
+            </button>
+          )}
           <button className="tab-bar-btn" onClick={(e) => { e.stopPropagation(); setMenuPos(null); onOpenSettings?.(); }}>
             <GearIcon width={15} height={15} /> Настройки
           </button>

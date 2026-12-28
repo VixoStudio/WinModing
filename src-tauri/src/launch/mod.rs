@@ -23,7 +23,7 @@ pub use loader::{resolve_document, resolve_loader_version};
 pub use memory::{gc_flags, memory_flags, plan_heap, select_gc};
 pub use process::{
     find_running_instances, kill_pids, live_java_pids, running_started_ms, spawn_game, LogLine,
-    RunningGames,
+    RunningGames, RunningLaunch,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -472,7 +472,16 @@ pub async fn launch_instance(
     );
     let dump_path = instance_root.join("winmoding-last-launch.txt");
     let _ = tokio::fs::write(&dump_path, dump).await;
-    let pid = spawn_game(games, instance_id, &launch_id, &plan, logs).await?;
+    let pid = spawn_game(
+        games,
+        instance_id,
+        &launch_id,
+        &account.id,
+        &account.username,
+        &plan,
+        logs,
+    )
+    .await?;
     tokio::time::sleep(std::time::Duration::from_millis(2800)).await;
     if let Some(exit) = games.poll_exit(instance_id, &launch_id) {
         games.finish_launch(instance_id, &launch_id);

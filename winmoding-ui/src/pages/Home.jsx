@@ -120,15 +120,40 @@ export default function Home({
   const [showCreateFolder, setShowCreateFolder] = useState(false);
   const [recentWorlds, setRecentWorlds] = useState(null);
   const [recentServers, setRecentServers] = useState(null);
-  const [showRecent, setShowRecent] = useState(true);
+  const showRecent = settings?.showRecent !== false;
   const [folders, setFolders] = useState([]);
   const [mergePair, setMergePair] = useState(null); // [instanceA, instanceB] — dragged one tile onto another
+  const instancesRef = useRef(instances);
+  instancesRef.current = instances;
 
   useEffect(() => {
-    window.api.settings.get().then((s) => setShowRecent(s.showRecent !== false));
-    window.api.recents.worlds().then((res) => setRecentWorlds(res.ok ? res.items : []));
-    window.api.recents.servers().then((res) => setRecentServers(res.ok ? res.items : []));
-    window.api.folders.list().then(setFolders);
+    let cancelled = false;
+    let idle = null;
+    let timer = null;
+    const load = () => {
+      if (cancelled) return;
+      window.api.recents.worlds(instancesRef.current)
+        .then((res) => { if (!cancelled) setRecentWorlds(res.ok ? res.items : []); })
+        .catch(() => { if (!cancelled) setRecentWorlds([]); });
+      window.api.recents.servers()
+        .then((res) => { if (!cancelled) setRecentServers(res.ok ? res.items : []); })
+        .catch(() => { if (!cancelled) setRecentServers([]); });
+      window.api.folders.list()
+        .then((list) => { if (!cancelled) setFolders(Array.isArray(list) ? list : []); })
+        .catch(() => {});
+    };
+    // Paint the home screen first and read recents/folders in the background,
+    // so the first window after launch stays responsive.
+    if (typeof window.requestIdleCallback === 'function') {
+      idle = window.requestIdleCallback(load, { timeout: 600 });
+    } else {
+      timer = window.setTimeout(load, 80);
+    }
+    return () => {
+      cancelled = true;
+      if (idle != null && typeof window.cancelIdleCallback === 'function') window.cancelIdleCallback(idle);
+      if (timer != null) window.clearTimeout(timer);
+    };
   }, []);
 
   function handleFolderRenamed(folder) {

@@ -86,7 +86,7 @@ function PackUpdateRow({
 }
 
 export default function Instance({
-  instance, account, onDeleted, onRenamed, onDuplicated, runningIds, setRunningIds, initialQuickPlay, initialShowSettings, onCrashDismiss, onFindingChange,
+  instance, account, onDeleted, onRenamed, onDuplicated, runningIds, setRunningIds, initialQuickPlay, initialShowSettings, initialOpenAccounts, onCrashDismiss, onFindingChange,
   packInstall, onControlInstall, onUpdatePack, initialTab,
 }) {
   const [status, setStatus] = useState('idle');
@@ -106,6 +106,8 @@ export default function Instance({
   const [accounts, setAccounts] = useState([]);
   const [pickedAccounts, setPickedAccounts] = useState(null);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [runningAccounts, setRunningAccounts] = useState([]);
+  useEffect(() => { if (initialOpenAccounts) setAccountMenuOpen(true); }, [initialOpenAccounts]);
   useEffect(() => {
     if (!menuOpen && !accountMenuOpen) return undefined;
     function onKey(e) {
@@ -177,12 +179,40 @@ export default function Instance({
     return () => { alive = false; };
   }, [account?.id]);
 
-  const selectedAccountIds = pickedAccounts && pickedAccounts.size ? pickedAccounts : new Set([account?.id].filter(Boolean));
+  // Account windows that are live right now for this profile. While the profile
+  // is running the list is polled so a single window can be stopped on its own and
+  // accounts that are already in game are not offered for a duplicate launch.
+  const runningAccountIds = new Set(runningAccounts.map((row) => row.accountId).filter(Boolean));
+  const refreshRunningAccounts = () => {
+    if (!window.api.instances.runningAccounts) return;
+    window.api.instances.runningAccounts(instance.id)
+      .then((rows) => { if (Array.isArray(rows)) setRunningAccounts(rows); })
+      .catch(() => {});
+  };
+  useEffect(() => {
+    if (!isRunning) { setRunningAccounts([]); return undefined; }
+    refreshRunningAccounts();
+    const timer = setInterval(refreshRunningAccounts, 2500);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [instance.id, isRunning]);
+
+  async function handleStopLaunch(launchId) {
+    setRunningAccounts((prev) => prev.filter((row) => row.launchId !== launchId));
+    try { await window.api.instances.stopLaunch?.(instance.id, launchId); } catch { /* window may have closed already */ }
+  }
+
+  const selectableAccounts = accounts.filter((a) => !runningAccountIds.has(a.id));
+  const pickedAvailable = [...(pickedAccounts || [])].filter((id) => !runningAccountIds.has(id));
+  const defaultAvailableId = (selectableAccounts.find((a) => a.id === account?.id) || selectableAccounts[0])?.id || null;
+  const selectedAccountIds = new Set(pickedAvailable.length ? pickedAvailable : [defaultAvailableId].filter(Boolean));
   function toggleAccount(id) {
+    if (runningAccountIds.has(id)) return;
     setPickedAccounts((prev) => {
-      const next = new Set(prev && prev.size ? prev : selectedAccountIds);
+      const next = new Set(prev && prev.size ? [...prev].filter((x) => !runningAccountIds.has(x)) : selectedAccountIds);
       if (next.has(id)) next.delete(id); else next.add(id);
-      return next.size ? next : new Set([account?.id].filter(Boolean));
+      if (!next.size) next.add(id);
+      return next;
     });
   }
 
@@ -251,15 +281,18 @@ export default function Instance({
   async function handlePlay(quickPlay = null, forceRestart = false) {
     setError(null);
     setCrash(null);
-    setStatus('preparing');
-    clearLog();
-    setLaunchKey((k) => k + 1);
-    setTab('log');
-    const ids = [...selectedAccountIds];
+    const ids = [...selectedAccountIds].filter((id) => !runningAccountIds.has(id));
     if (!ids.length) {
+      if (isRunning) { setAccountMenuOpen(true); return; }
       setStatus('error');
       setError('Сначала войдите в аккаунт (Настройки или иконка аккаунта в боковой панели).');
       return;
+    }
+    setStatus('preparing');
+    if (!isRunning) {
+      clearLog();
+      setLaunchKey((k) => k + 1);
+      setTab('log');
     }
     const failures = [];
     let anyStarted = false;
@@ -281,10 +314,12 @@ export default function Instance({
       }
       anyStarted = true;
       setRunningIds((prev) => new Set(prev).add(instance.id));
+      refreshRunningAccounts();
     }
     if (failures.length && !anyStarted) {
-      setStatus('error');
+      setStatus(isRunning ? 'running' : 'error');
       setError(failures[0]);
+      if (isRunning) await wmAlert(`Не удалось запустить аккаунт: ${failures[0]}`);
       return;
     }
     if (!anyStarted && failures.length) {
@@ -293,6 +328,7 @@ export default function Instance({
       return;
     }
     if (anyStarted) setAccountMenuOpen(false);
+    if (!anyStarted && !failures.length) setStatus(isRunning ? 'running' : 'idle');
   }
 
   // Arriving here from a "recent world/server" entry — jump straight into
@@ -383,64 +419,107 @@ export default function Instance({
               )}
             </div>
           )}
-        </div>
-        <div className="instance-hero-actions">
-          {isRunning ? (
-            <button className="btn btn-danger" onClick={handleStop}>
-              <StopIcon width={16} height={16} /> Стоп
-            </button>
-          ) : (
-            <div className="instance-play-group">
-              <button className="btn btn-primary instance-play-main" onClick={() => handlePlay()} disabled={busy || !account}>
-                <PlayIcon width={16} height={16} /> {busy ? 'Подготовка…' : selectedAccountIds.size > 1 ? `Играть (${selectedAccountIds.size})` : 'Играть'}
-              </button>
-              <button
-                type="button"
-                className={`btn btn-primary instance-play-caret ${accountMenuOpen ? 'open' : ''}`}
-                title="Выбрать аккаунты для запуска"
-                aria-label="Выбрать аккаунты для запуска"
-                onClick={() => setAccountMenuOpen((v) => !v)}
-                disabled={busy}
-              >
-                <ChevronDownIcon width={16} height={16} />
-              </button>
-              {accountMenuOpen && (
-                <>
-                  <div className="play-accounts-backdrop" onClick={() => setAccountMenuOpen(false)} />
-                  <div className="play-accounts-pop" role="menu">
-                    <div className="play-accounts-title">Аккаунты для запуска</div>
-                    <div className="play-accounts-list">
-                      {accounts.map((a) => {
-                        const checked = selectedAccountIds.has(a.id);
-                        return (
-                          <button
-                            key={a.id}
-                            type="button"
-                            role="menuitemcheckbox"
-                            aria-checked={checked}
-                            className={`play-account-row ${checked ? 'checked' : ''}`}
-                            onClick={() => toggleAccount(a.id)}
-                          >
-                            <span className={`play-account-check ${checked ? 'on' : ''}`}>{checked && <CheckIcon width={12} height={12} />}</span>
-                            <span className="play-account-face"><AccountFace account={a} size={28} iconSize={15} /></span>
-                            <span className="play-account-text">
-                              <span className="play-account-name">{a.name}</span>
-                              <span className="play-account-kind">{a.kind === 'microsoft' ? 'Microsoft' : a.kind === 'ely' ? 'ely.by' : 'Оффлайн'}</span>
-                            </span>
-                            {a.id === account?.id && <span className="play-account-current">активный</span>}
-                          </button>
-                        );
-                      })}
-                    </div>
-                    <div className="play-accounts-hint">Отметьте несколько аккаунтов — запустится отдельное окно Minecraft для каждого на этой же сборке.</div>
-                    <button type="button" className="btn btn-primary play-accounts-start" onClick={() => handlePlay()}>
-                      Запустить выбранные ({selectedAccountIds.size})
-                    </button>
-                  </div>
-                </>
+          {isRunning && (
+            <div className="instance-running-row">
+              <span className="instance-running-label">В игре:</span>
+              {runningAccounts.length > 0 ? runningAccounts.map((row) => (
+                <span className="instance-running-chip" key={row.launchId || row.pid}>
+                  <span className="instance-running-name">{row.username || 'Minecraft'}</span>
+                  <button
+                    type="button"
+                    className="instance-running-stop"
+                    title={`Остановить ${row.username || 'это окно'}`}
+                    aria-label={`Остановить ${row.username || 'окно'}`}
+                    onClick={() => handleStopLaunch(row.launchId)}
+                  >
+                    <CloseIcon width={11} height={11} />
+                  </button>
+                </span>
+              )) : (
+                <span className="instance-running-chip muted">Minecraft запущен</span>
               )}
             </div>
           )}
+        </div>
+        <div className="instance-hero-actions">
+          {isRunning && (
+            <button className="btn btn-danger" onClick={handleStop} title="Остановить все окна этой сборки">
+              <StopIcon width={16} height={16} /> Стоп
+            </button>
+          )}
+          <div className="instance-play-group">
+            <button
+              className="btn btn-primary instance-play-main"
+              onClick={() => handlePlay()}
+              disabled={busy || !account || !selectedAccountIds.size}
+              title={isRunning ? 'Запустить выбранный аккаунт в новом окне, не закрывая текущие' : undefined}
+            >
+              <PlayIcon width={16} height={16} /> {busy ? 'Подготовка…' : isRunning
+                ? (selectedAccountIds.size > 1 ? `Ещё окна (${selectedAccountIds.size})` : 'Запустить ещё')
+                : (selectedAccountIds.size > 1 ? `Играть (${selectedAccountIds.size})` : 'Играть')}
+            </button>
+            <button
+              type="button"
+              className={`btn btn-primary instance-play-caret ${accountMenuOpen ? 'open' : ''}`}
+              title={isRunning ? 'Выбрать аккаунт для ещё одного окна' : 'Выбрать аккаунты для запуска'}
+              aria-label={isRunning ? 'Выбрать аккаунт для ещё одного окна' : 'Выбрать аккаунты для запуска'}
+              onClick={() => setAccountMenuOpen((v) => !v)}
+              disabled={busy}
+            >
+              <ChevronDownIcon width={16} height={16} />
+            </button>
+            {accountMenuOpen && (
+              <>
+                <div className="play-accounts-backdrop" onClick={() => setAccountMenuOpen(false)} />
+                <div className="play-accounts-pop" role="menu">
+                  <div className="play-accounts-title">Аккаунты для запуска</div>
+                  <div className="play-accounts-list">
+                    {accounts.map((a) => {
+                      const alreadyRunning = runningAccountIds.has(a.id);
+                      const checked = selectedAccountIds.has(a.id);
+                      return (
+                        <button
+                          key={a.id}
+                          type="button"
+                          role="menuitemcheckbox"
+                          aria-checked={checked}
+                          aria-disabled={alreadyRunning}
+                          disabled={alreadyRunning}
+                          className={`play-account-row ${checked ? 'checked' : ''} ${alreadyRunning ? 'running' : ''}`}
+                          onClick={() => toggleAccount(a.id)}
+                        >
+                          <span className={`play-account-check ${checked ? 'on' : ''}`}>{checked && <CheckIcon width={12} height={12} />}</span>
+                          <span className="play-account-face"><AccountFace account={a} size={28} iconSize={15} /></span>
+                          <span className="play-account-text">
+                            <span className="play-account-name">{a.name}</span>
+                            <span className="play-account-kind">{a.kind === 'microsoft' ? 'Microsoft' : a.kind === 'ely' ? 'ely.by' : 'Оффлайн'}</span>
+                          </span>
+                          {alreadyRunning
+                            ? <span className="play-account-current">в игре</span>
+                            : a.id === account?.id && <span className="play-account-current">активный</span>}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="play-accounts-hint">
+                    {isRunning
+                      ? (selectableAccounts.length
+                        ? 'Отметьте аккаунт, которого ещё нет в игре — откроется ещё одно окно Minecraft, текущие окна продолжат работать.'
+                        : 'Все добавленные аккаунты уже запущены в этой сборке. Добавьте ещё аккаунт в настройках.')
+                      : 'Отметьте несколько аккаунтов — запустится отдельное окно Minecraft для каждого на этой же сборке.'}
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-primary play-accounts-start"
+                    onClick={() => handlePlay()}
+                    disabled={!selectedAccountIds.size || busy}
+                  >
+                    {isRunning ? `Запустить ещё (${selectedAccountIds.size})` : `Запустить выбранные (${selectedAccountIds.size})`}
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
           <button
             className="btn"
             title="Визуалы мода Millida для этой сборки"

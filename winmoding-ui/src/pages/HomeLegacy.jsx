@@ -62,23 +62,37 @@ export default function HomeLegacy({
   const [pickedByHand, setPickedByHand] = useState(false);
   const [recent, setRecent] = useState([]);
   const listRef = useRef(null);
+  const instancesRef = useRef(instances);
+  instancesRef.current = instances;
 
   // Недавние миры и серверы (как в «Библиотеке» и «Игровом»), с учётом настройки «Недавние».
   useEffect(() => {
     let alive = true;
+    let idle = null;
+    let timer = null;
     if (settings?.showRecent === false) { setRecent([]); return () => { alive = false; }; }
-    window.api.recents?.worlds?.()
-      .then((res) => {
-        if (!alive) return;
-        const worlds = (Array.isArray(res) ? res : (res?.ok ? res.items : [])) || [];
-        return window.api.recents?.servers?.().then((sres) => {
+    const load = () => {
+      if (!alive) return;
+      // Pass the already loaded instance list: no second overview at start-up.
+      window.api.recents?.worlds?.(instancesRef.current)
+        .then((res) => {
           if (!alive) return;
-          const servers = ((Array.isArray(sres) ? sres : (sres?.ok ? sres.items : [])) || []).slice(0, 2);
-          setRecent([...worlds.map((w) => ({ ...w, kind: 'world' })), ...servers.map((s) => ({ ...s, kind: 'server' }))].slice(0, 3));
-        });
-      })
-      .catch(() => { if (alive) setRecent([]); });
-    return () => { alive = false; };
+          const worlds = (Array.isArray(res) ? res : (res?.ok ? res.items : [])) || [];
+          return window.api.recents?.servers?.().then((sres) => {
+            if (!alive) return;
+            const servers = ((Array.isArray(sres) ? sres : (sres?.ok ? sres.items : [])) || []).slice(0, 2);
+            setRecent([...worlds.map((w) => ({ ...w, kind: 'world' })), ...servers.map((s) => ({ ...s, kind: 'server' }))].slice(0, 3));
+          });
+        })
+        .catch(() => { if (alive) setRecent([]); });
+    };
+    if (typeof window.requestIdleCallback === 'function') idle = window.requestIdleCallback(load, { timeout: 600 });
+    else timer = window.setTimeout(load, 80);
+    return () => {
+      alive = false;
+      if (idle != null && typeof window.cancelIdleCallback === 'function') window.cancelIdleCallback(idle);
+      if (timer != null) window.clearTimeout(timer);
+    };
   }, [settings?.showRecent]);
 
   function playRecent(item) {
@@ -291,6 +305,13 @@ export default function HomeLegacy({
                       </button>
                       <button type="button" className="lg-link-btn" onClick={() => openInstance(current)}>
                         <BoxIcon width={15} height={15} /> Сборка
+                      </button>
+                      <button
+                        type="button" className="lg-link-btn"
+                        onClick={() => onPlayInstance?.(current.id, { openAccounts: true })}
+                        title="Запустить ещё аккаунт в этой сборке, не закрывая текущие окна"
+                      >
+                        <PlayIcon width={15} height={15} /> Ещё аккаунт
                       </button>
                       <button
                         type="button" className="lg-link-btn"

@@ -703,6 +703,8 @@ const API_MAP = {
     return set;
   };
   api.instances.runningStartTimes = () => Promise.resolve({});
+  api.instances.runningAccounts = () => Promise.resolve([]);
+  api.instances.stopLaunch = () => Promise.resolve(false);
   api.instances.getLastCrash = () => Promise.resolve(null);
   api.instances.rename = async (id, name) => {
     const r = await invoke('update_instance', { id: String(id), patch: { name: String(name) } });
@@ -2595,7 +2597,11 @@ const API_MAP = {
       const masterMap = new Map();
       for (const line of String(master.content).split(NL)) {
         const i = line.indexOf(':');
-        if (i > 0) masterMap.set(line.slice(0, i), line.slice(i + 1));
+        if (i > 0) {
+          const key = line.slice(0, i);
+          // The version service line belongs to the source profile's game version.
+          if (key !== 'version') masterMap.set(key, line.slice(i + 1));
+        }
       }
       const out = [];
       const seen = new Set();
@@ -2926,26 +2932,39 @@ const API_MAP = {
     return major > 1 || (major === 1 && minor >= 20);
   };
   api.recents = api.recents || {};
-  api.recents.worlds = async () => {
+  api.recents.worlds = async (sourceInstances) => {
     try {
-      const rows = (await invoke('wm_overview')) || [];
+      // The home screen already has the instance list: reuse it instead of asking
+      // the backend for a second full overview right after start-up.
+      const rows = Array.isArray(sourceInstances)
+        ? sourceInstances.map((i) => ({
+            id: i.id,
+            name: i.name,
+            icon: i.icon || null,
+            loader: i.loader || 'vanilla',
+            gameVersion: i.mcVersion || i.gameVersion || '',
+          }))
+        : ((await invoke('wm_overview')) || []);
       const dismissed = readRecentsDismissed();
-      const out = [];
-      for (const r of rows) {
+      // Sizes are not shown in the "recent worlds" list, so skip walking every
+      // save folder on disk; all instances are asked in parallel.
+      const groups = await Promise.all(rows.map(async (r) => {
         let worlds = [];
-        try { worlds = (await invoke('wm_instance_worlds', { id: r.id })) || []; } catch { worlds = []; }
-        for (const w of worlds) {
-          if (dismissed['world:' + r.id + ':' + w.name]) continue;
-          const modified = Number(w.modified || 0) * 1000;
-          out.push({
-            kind: 'world', instanceId: r.id, instanceName: r.name, instanceIcon: r.icon || null,
-            instanceLoader: String(r.loader || 'vanilla').toLowerCase(), instanceMcVersion: r.gameVersion || '',
-            folderName: w.name, levelName: w.name, icon: w.icon || null,
-            lastPlayed: modified, mtime: modified, size: Number(w.size || 0),
-            canQuickPlay: quickPlayOk(r.gameVersion),
+        try { worlds = (await invoke('wm_instance_worlds', { id: r.id, sizes: false })) || []; } catch { worlds = []; }
+        return worlds
+          .filter((w) => !dismissed['world:' + r.id + ':' + w.name])
+          .map((w) => {
+            const modified = Number(w.modified || 0) * 1000;
+            return {
+              kind: 'world', instanceId: r.id, instanceName: r.name, instanceIcon: r.icon || null,
+              instanceLoader: String(r.loader || 'vanilla').toLowerCase(), instanceMcVersion: r.gameVersion || '',
+              folderName: w.name, levelName: w.name, icon: w.icon || null,
+              lastPlayed: modified, mtime: modified, size: Number(w.size || 0),
+              canQuickPlay: quickPlayOk(r.gameVersion),
+            };
           });
-        }
-      }
+      }));
+      const out = groups.flat();
       out.sort((a, b) => (b.lastPlayed || 0) - (a.lastPlayed || 0));
       return { ok: true, items: out.slice(0, 12) };
     } catch (e) { return { ok: false, items: [], error: errText(e) }; }
@@ -3166,6 +3185,9 @@ const API_MAP = {
     }
   };
   api.instances.isRunning = (id) => invoke('instance_is_running', { id: String(id) }).catch(() => false);
+  // Account windows that are live right now for this profile, and stopping one of them.
+  api.instances.runningAccounts = (id) => invoke('instance_running_accounts', { instanceId: String(id) }).catch(() => []);
+  api.instances.stopLaunch = (id, launchId) => invoke('stop_game_launch', { instanceId: String(id), launchId: String(launchId) }).catch(() => false);
 
   // Visuals (мод Millida): перед запуском кладём config/millida-preset.json, если выбор ещё не передан.
   const VISUALS_PRESET_KEY = 'winmoding.visualsPreset.v1';
